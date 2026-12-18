@@ -49,6 +49,9 @@ pub struct Config {
     /// (e.g., `[agent_commands]\nclaude = "wrapper claude"\nopencode = "wrapper opencode"`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_commands: BTreeMap<String, String>,
+    /// Optional override for the base directory where managed Git worktrees are stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base_dir: Option<String>,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -75,6 +78,7 @@ impl Default for Config {
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
             agent_commands: BTreeMap::new(),
+            worktree_base_dir: None,
         }
     }
 }
@@ -173,6 +177,8 @@ pub struct SavedSession {
     pub agent_args: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub agent_continue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::WorktreeInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +189,8 @@ pub struct SavedGroup {
     pub collapsed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub worktree_mode: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -282,6 +290,7 @@ mod tests {
                 ("claude".to_string(), "wrapper claude".to_string()),
                 ("opencode".to_string(), "wrapper opencode".to_string()),
             ]),
+            worktree_base_dir: None,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -327,6 +336,7 @@ mod tests {
                     agent_binary: None,
                     agent_args: vec!["--dangerously-skip-permissions".to_string()],
                     agent_continue: false,
+                    worktree: None,
                 },
                 SavedSession {
                     title: "Tab 2".to_string(),
@@ -342,6 +352,7 @@ mod tests {
                     agent_binary: Some("pi".to_string()),
                     agent_args: Vec::new(),
                     agent_continue: false,
+                    worktree: None,
                 },
             ],
             groups: vec![
@@ -350,6 +361,7 @@ mod tests {
                     name: "Work".to_string(),
                     collapsed: true,
                     working_dir: Some("/tmp/work".to_string()),
+                    worktree_mode: false,
                 },
             ],
             active_session_index: Some(1),
@@ -382,6 +394,7 @@ mod tests {
             name: "Scratch".to_string(),
             collapsed: false,
             working_dir: None,
+            worktree_mode: false,
         };
         let json = serde_json::to_string(&group_none).unwrap();
         assert!(!json.contains("working_dir"));
@@ -514,6 +527,7 @@ mod tests {
                 agent_binary: Some("opencode".to_string()),
                 agent_args: vec!["--dangerously-skip-permissions".to_string()],
                 agent_continue: true,
+                worktree: None,
             }],
             groups: vec![],
             active_session_index: Some(0),
@@ -524,5 +538,40 @@ mod tests {
         assert_eq!(parsed.sessions[0].agent_provider.as_deref(), Some("opencode"));
         assert_eq!(parsed.sessions[0].agent_args, vec!["--dangerously-skip-permissions"]);
         assert!(parsed.sessions[0].agent_continue);
+    }
+
+    #[test]
+    fn saved_group_and_session_worktree_roundtrip_and_backward_compat() {
+        let legacy_json = r#"{
+            "sessions": [
+                {"title": "Tab", "split_tree": {"Leaf": {"cwd": "/repo"}}, "group_id": "g1"}
+            ],
+            "groups": [
+                {"id": "g1", "name": "Repo", "collapsed": false, "working_dir": "/repo"}
+            ]
+        }"#;
+
+        let legacy: SessionState = serde_json::from_str(legacy_json).unwrap();
+        assert!(!legacy.groups[0].worktree_mode);
+        assert_eq!(legacy.sessions[0].worktree, None);
+
+        // False worktree_mode and None worktree are omitted when serialized
+        let compact = serde_json::to_string(&legacy).unwrap();
+        assert!(!compact.contains("worktree_mode"));
+        assert!(!compact.contains("worktree"));
+
+        // Populated values round-trip cleanly
+        let mut populated = legacy;
+        populated.groups[0].worktree_mode = true;
+        populated.sessions[0].worktree = Some(crate::worktree::WorktreeInfo {
+            path: "/home/alice/.local/share/seemux/worktrees/repo-12345678/feat-a".to_string(),
+            repo_root: "/repo".to_string(),
+            branch: "feat/a".to_string(),
+        });
+
+        let json = serde_json::to_string(&populated).unwrap();
+        let restored: SessionState = serde_json::from_str(&json).unwrap();
+        assert!(restored.groups[0].worktree_mode);
+        assert_eq!(restored.sessions[0].worktree, populated.sessions[0].worktree);
     }
 }

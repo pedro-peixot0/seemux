@@ -61,6 +61,9 @@ pub struct Session {
     pub created_at: i64,
     pub cwd: Option<String>,
     pub group_id: String,
+    /// Managed Git worktree metadata when this tab was opened in a dedicated worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<crate::worktree::WorktreeInfo>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -120,6 +123,7 @@ impl Session {
                 .unwrap_or(0),
             cwd: None,
             group_id: DEFAULT_GROUP.to_string(),
+            worktree: None,
         }
     }
 
@@ -157,6 +161,7 @@ mod tests {
         assert!(!session.pending_resume_continue);
         assert_eq!(session.cwd, None);
         assert_eq!(session.group_id, DEFAULT_GROUP);
+        assert_eq!(session.worktree, None);
         assert!(!session.id.is_empty());
         assert!(uuid::Uuid::parse_str(&session.id).is_ok());
     }
