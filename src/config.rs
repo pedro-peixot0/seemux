@@ -47,7 +47,7 @@ pub struct Config {
     pub enable_emoji_sequences: bool,
     /// Optional per-provider launch command overrides used when resuming agent sessions
     /// (e.g., `[agent_commands]\nclaude = "wrapper claude"\nopencode = "wrapper opencode"`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default = "default_agent_commands", skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_commands: BTreeMap<String, String>,
     /// Optional override for the base directory where managed Git worktrees are stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,6 +58,12 @@ fn default_tray_enabled() -> bool { true }
 fn default_tray_icon() -> String { "seemux".to_string() }
 fn default_claude_aliases() -> Vec<String> { vec!["claude".to_string()] }
 fn default_browser_zoom() -> f32 { 1.5 }
+fn default_agent_commands() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("claude".to_string(), "mia launch claude".to_string()),
+        ("opencode".to_string(), "mia launch opencode".to_string()),
+    ])
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -77,7 +83,7 @@ impl Default for Config {
             claude_aliases: default_claude_aliases(),
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
-            agent_commands: BTreeMap::new(),
+            agent_commands: default_agent_commands(),
             worktree_base_dir: None,
         }
     }
@@ -320,6 +326,14 @@ mod tests {
         assert_eq!(parsed.tray_icon, "seemux");
         assert_eq!(parsed.font_family, "Monospace"); // default
         assert_eq!(parsed.scrollback_lines, 10000); // default
+        assert_eq!(
+            parsed.agent_commands.get("claude").map(String::as_str),
+            Some("mia launch claude"),
+        );
+        assert_eq!(
+            parsed.agent_commands.get("opencode").map(String::as_str),
+            Some("mia launch opencode"),
+        );
     }
 
     #[test]
