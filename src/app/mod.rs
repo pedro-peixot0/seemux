@@ -807,8 +807,7 @@ fn make_new_tab_action(
         let cwd = group_cwd.or_else(|| {
             mgr_ref
                 .active_terminal_vte()
-                .and_then(|term| term.current_directory_uri())
-                .and_then(|uri| manager::path_from_file_uri(&uri))
+                .and_then(|term| term.live_cwd())
         });
 
         drop(mgr_ref);

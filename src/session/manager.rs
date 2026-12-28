@@ -520,7 +520,16 @@ impl SessionManager {
     pub fn update_session_cwd(&mut self, session_id: &str, cwd: &str) {
         if let Some(split_view) = self.split_views.get(session_id) {
             let pane_id = split_view.focused_pane_id();
-            self.session_cwds.borrow_mut().insert(pane_id, cwd.to_string());
+            {
+                let mut cwds = self.session_cwds.borrow_mut();
+                if cwds.get(&pane_id).map(String::as_str) == Some(cwd) {
+                    return;
+                }
+                cwds.insert(pane_id, cwd.to_string());
+            }
+            if let Some(session) = self.find_session_mut(session_id) {
+                session.cwd = Some(cwd.to_string());
+            }
             self.sidebar.update_cwd(session_id, folder_name(cwd), &display_path(cwd));
             detect_branch_and_pr(cwd, &self.sidebar, session_id);
         }
@@ -795,6 +804,11 @@ impl SessionManager {
         let env_refs: Vec<(&str, &str)> = env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
 
         let pane_id = uuid::Uuid::new_v4().to_string();
+        if let Some(cwd_str) = cwd {
+            self.session_cwds
+                .borrow_mut()
+                .insert(pane_id.clone(), cwd_str.to_string());
+        }
         let terminal = VteTerminal::new_with_config(&self.config.borrow());
 
         if self.stack.is_realized() {
@@ -1859,13 +1873,17 @@ impl SessionManager {
         let Some(sv) = mgr.split_views.get(&active_id) else { return false };
 
         // Get the focused terminal's CWD before splitting (split changes focus)
-        let cwd = sv.focused_terminal()
-            .and_then(|t| t.current_directory_uri())
-            .and_then(|uri| path_from_file_uri(&uri));
+        let cwd = sv.focused_terminal().and_then(|t| t.live_cwd());
 
         let config = mgr.config.borrow();
         let (new_pane_id, new_vt) = sv.split(orientation, &config);
         drop(config);
+
+        if let Some(ref cwd_str) = cwd {
+            mgr.session_cwds
+                .borrow_mut()
+                .insert(new_pane_id.clone(), cwd_str.clone());
+        }
 
         let env_vars = mgr.build_env_vars(&active_id);
         let env_refs: Vec<(&str, &str)> = env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -2429,6 +2447,24 @@ impl SessionManager {
         let browser_panes = self.browser_panes.borrow();
         let ordered_ids = self.sidebar.ordered_session_ids();
 
+        // Merge live kernel CWDs (`/proc/<pid>/cwd` / OSC 7) so shells without OSC 7
+        // still persist their exact working directory across restarts.
+        let mut effective_cwds = cwds.clone();
+        for s in &self.sessions {
+            if let Some(sv) = self.split_views.get(&s.id) {
+                for (pane_id, live_cwd) in sv.collect_live_cwds() {
+                    effective_cwds.insert(pane_id, live_cwd);
+                }
+                if let Some(ref fallback_cwd) = s.cwd {
+                    for pane_id in sv.pane_ids() {
+                        effective_cwds
+                            .entry(pane_id)
+                            .or_insert_with(|| fallback_cwd.clone());
+                    }
+                }
+            }
+        }
+
         let active_session_index = self.active_id.as_ref()
             .and_then(|id| ordered_ids.iter().position(|sid| sid == id));
 
@@ -2444,9 +2480,9 @@ impl SessionManager {
             let Some(s) = sessions_map.get(id.as_str()) else { continue };
 
             let split_tree = self.split_views.get(&s.id)
-                .map(|sv| sv.to_saved(&cwds, &browser_panes))
+                .map(|sv| sv.to_saved(&effective_cwds, &browser_panes))
                 .unwrap_or_else(|| crate::config::SavedSplitNode::Leaf {
-                    cwd: cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
+                    cwd: effective_cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
                     url: None,
                     page_title: None,
                 });
@@ -2577,17 +2613,58 @@ impl SessionManager {
 
         // Store pane CWDs before register_session — which calls switch_to → spawn_restored_panes,
         // and must find the CWDs already in place or shells spawn in the default directory.
+        // If a saved Claude session lost its project CWD (saved as None or $HOME), recover it
+        // from Claude's session transcript (`~/.claude/projects/*/<session_id>.jsonl`) or the
+        // group's configured working directory.
+        let group_working_dir = self
+            .sidebar
+            .group_working_dir(group_id)
+            .filter(|d| std::path::Path::new(d).is_dir());
+
+        let needs_claude_cwd_recovery = agent_provider.unwrap_or("claude") == "claude"
+            && agent_session_id.is_some()
+            && panes.iter().any(|(_, cwd, url, _)| {
+                url.is_none()
+                    && cwd
+                        .as_deref()
+                        .is_none_or(|c| agent_detect::is_home_or_root_dir(c) || !std::path::Path::new(c).is_dir())
+            });
+
+        let claude_recovered_cwd = if needs_claude_cwd_recovery {
+            agent_session_id.and_then(agent_detect::resolve_claude_session_cwd)
+        } else {
+            None
+        };
+
         // Also track browser panes for deferred spawn.
         let mut browser_pane_list: Vec<(String, String, Option<String>)> = Vec::new();
         {
             let mut cwds = self.session_cwds.borrow_mut();
 
             for (pane_id, cwd, url, page_title) in &panes {
-                if let Some(c) = cwd {
-                    cwds.insert(pane_id.clone(), c.clone());
-                }
                 if let Some(u) = url {
                     browser_pane_list.push((pane_id.clone(), u.clone(), page_title.clone()));
+                    continue;
+                }
+
+                let resolved_cwd = match cwd.as_deref() {
+                    Some(c)
+                        if !agent_detect::is_home_or_root_dir(c)
+                            && std::path::Path::new(c).is_dir() =>
+                    {
+                        Some(c.to_string())
+                    }
+                    _ => claude_recovered_cwd
+                        .clone()
+                        .or_else(|| cwd.clone().filter(|c| std::path::Path::new(c).is_dir()))
+                        .or_else(|| group_working_dir.clone()),
+                };
+
+                if let Some(c) = resolved_cwd {
+                    if session.cwd.is_none() {
+                        session.cwd = Some(c.clone());
+                    }
+                    cwds.insert(pane_id.clone(), c);
                 }
             }
         }

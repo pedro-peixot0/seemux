@@ -223,6 +223,34 @@ impl VteTerminal {
         if pgid > 0 { Some(pgid as u32) } else { None }
     }
 
+    /// Return the live working directory of this terminal's shell process from `/proc/<pid>/cwd`,
+    /// falling back to VTE's OSC 7 URI or the foreground process's `/proc/<fg_pid>/cwd`.
+    pub fn live_cwd(&self) -> Option<String> {
+        if let Some(pid) = self.shell_pid.get()
+            && let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd"))
+            && let Some(s) = path.to_str()
+            && !s.is_empty()
+        {
+            return Some(s.to_string());
+        }
+
+        if let Some(uri) = self.current_directory_uri()
+            && let Some(path) = crate::session::manager::path_from_file_uri(&uri)
+        {
+            return Some(path);
+        }
+
+        if let Some(fg_pid) = self.foreground_pid()
+            && let Ok(path) = std::fs::read_link(format!("/proc/{fg_pid}/cwd"))
+            && let Some(s) = path.to_str()
+            && !s.is_empty()
+        {
+            return Some(s.to_string());
+        }
+
+        None
+    }
+
     pub fn as_widget(&self) -> &gtk4::Widget {
         self.terminal.upcast_ref()
     }
@@ -364,6 +392,11 @@ impl VteTerminal {
         let mut envv: Vec<String> = env::vars()
             .map(|(k, v)| format!("{k}={v}"))
             .collect();
+
+        if let Some(dir) = working_directory {
+            envv.retain(|e| !e.starts_with("PWD="));
+            envv.push(format!("PWD={dir}"));
+        }
 
         for (key, value) in extra_env {
             envv.retain(|e| !e.starts_with(&format!("{key}=")));

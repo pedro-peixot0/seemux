@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 /// Metadata about a coding agent detected running inside a terminal pane.
@@ -215,6 +215,86 @@ fn is_forbidden_trust_dir(path: &str, home_dir: Option<&Path>) -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when `path` is `/` or the user's `$HOME` directory.
+pub fn is_home_or_root_dir(path: &str) -> bool {
+    let Some(norm) = normalize_dir_key(path) else {
+        return true;
+    };
+    let home = dirs::home_dir();
+    is_forbidden_trust_dir(&norm, home.as_deref())
+}
+
+/// Resolve the original workspace `cwd` recorded inside Claude Code's session transcript
+/// (`<claude_dir>/projects/*/<session_id>.jsonl`), ignoring `/` and `$HOME`.
+pub fn resolve_claude_session_cwd(session_id: &str) -> Option<String> {
+    if session_id.trim().is_empty() {
+        return None;
+    }
+
+    let home = dirs::home_dir();
+    let mut candidate_roots: Vec<PathBuf> = Vec::new();
+
+    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            candidate_roots.push(PathBuf::from(trimmed).join("projects"));
+        }
+    }
+    if let Some(ref home_dir) = home {
+        let default_projects = home_dir.join(".claude").join("projects");
+        if !candidate_roots.contains(&default_projects) {
+            candidate_roots.push(default_projects);
+        }
+    }
+
+    for projects_dir in candidate_roots {
+        if let Some(cwd) =
+            resolve_claude_session_cwd_in_projects_dir(&projects_dir, session_id, home.as_deref())
+            && Path::new(&cwd).is_dir()
+        {
+            return Some(cwd);
+        }
+    }
+
+    None
+}
+
+fn resolve_claude_session_cwd_in_projects_dir(
+    projects_dir: &Path,
+    session_id: &str,
+    home_dir: Option<&Path>,
+) -> Option<String> {
+    let filename = format!("{session_id}.jsonl");
+    let entries = fs::read_dir(projects_dir).ok()?;
+
+    for entry in entries.flatten() {
+        let project_subdir = entry.path();
+        if !project_subdir.is_dir() {
+            continue;
+        }
+        let transcript = project_subdir.join(&filename);
+        if !transcript.is_file() {
+            continue;
+        }
+
+        let file = fs::File::open(&transcript).ok()?;
+        let reader = BufReader::new(file);
+        for line in reader.lines().take(50).flatten() {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if let Some(cwd) = val.get("cwd").and_then(|v| v.as_str())
+                && let Some(norm) = normalize_dir_key(cwd)
+                && !is_forbidden_trust_dir(&norm, home_dir)
+            {
+                return Some(norm);
+            }
+        }
+    }
+
+    None
 }
 
 /// Collect normalized project path keys (raw + canonical if symlinked) for `cwd`,
@@ -870,5 +950,40 @@ mod tests {
             .expect("should write new trust entry");
         let parsed: serde_json::Value = serde_json::from_str(&created).unwrap();
         assert_eq!(parsed["projects"]["/repo/x"]["hasTrustDialogAccepted"], true);
+    }
+
+    #[test]
+    fn resolve_claude_session_cwd_reads_transcript_and_skips_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let repo_dir = projects.join("-home-pedro-projects-seemux");
+        let home_proj = projects.join("-home-pedro");
+        fs::create_dir_all(&repo_dir).unwrap();
+        fs::create_dir_all(&home_proj).unwrap();
+
+        fs::write(
+            repo_dir.join("sess-repo.jsonl"),
+            "{\"type\":\"system\"}\n{\"type\":\"user\",\"cwd\":\"/home/pedro/projects/seemux/\"}\n",
+        )
+        .unwrap();
+        fs::write(
+            home_proj.join("sess-home.jsonl"),
+            "{\"type\":\"user\",\"cwd\":\"/home/pedro\"}\n",
+        )
+        .unwrap();
+
+        let home = Path::new("/home/pedro");
+        assert_eq!(
+            resolve_claude_session_cwd_in_projects_dir(&projects, "sess-repo", Some(home)),
+            Some("/home/pedro/projects/seemux".to_string()),
+        );
+        assert_eq!(
+            resolve_claude_session_cwd_in_projects_dir(&projects, "sess-home", Some(home)),
+            None,
+        );
+        assert_eq!(
+            resolve_claude_session_cwd_in_projects_dir(&projects, "sess-missing", Some(home)),
+            None,
+        );
     }
 }

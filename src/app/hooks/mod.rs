@@ -67,6 +67,16 @@ pub(crate) fn setup_hook_polling(
                         continue;
                     }
 
+                    // Claude Code hooks include `cwd` on SessionStart and other lifecycle events;
+                    // capture it so sessions.json always retains the real workspace directory
+                    // even when the user's shell does not emit OSC 7.
+                    if let Some(cwd) = event.payload.get("cwd").and_then(|v| v.as_str())
+                        && !cwd.is_empty()
+                        && std::path::Path::new(cwd).is_dir()
+                    {
+                        mgr_for_hooks.borrow_mut().update_session_cwd(&event.session_id, cwd);
+                    }
+
                     // Skip notification events that arrive after a stop for the same turn.
                     // Agent hooks may fire both response.completed and attention.requested for completions;
                     // with async delivery the notification can arrive arbitrarily late.

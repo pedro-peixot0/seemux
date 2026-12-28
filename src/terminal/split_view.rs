@@ -365,6 +365,19 @@ impl SplitView {
             }
     }
 
+    /// Collect live working directories from all spawned panes (via `/proc/<pid>/cwd` or OSC 7).
+    pub fn collect_live_cwds(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for (pane_id, terminal) in self.panes.borrow().iter() {
+            if !terminal.needs_spawn()
+                && let Some(cwd) = terminal.live_cwd()
+            {
+                out.insert(pane_id.clone(), cwd);
+            }
+        }
+        out
+    }
+
     /// Convert the entire split tree to serializable form.
     pub fn to_saved(&self, cwds: &HashMap<String, String>, browser_panes: &HashMap<String, BrowserPaneState>) -> SavedSplitNode {
         self.tree.borrow().to_saved(cwds, browser_panes)
