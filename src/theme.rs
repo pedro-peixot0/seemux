@@ -644,6 +644,60 @@ window.dropdown-window {{
     font-size: 11px;
 }}
 
+.overlay-hint {{
+    color: {status_completed};
+    font-size: 11px;
+}}
+
+.branch-picker-scroll {{
+    background-color: {window_bg};
+    border: 1px solid {separator};
+    border-radius: 6px;
+}}
+
+.branch-picker-list {{
+    background-color: transparent;
+    padding: 4px;
+}}
+
+.branch-picker-row {{
+    padding: 5px 8px;
+    border-radius: 4px;
+}}
+
+.branch-picker-row:hover {{
+    background-color: {surface_hover};
+}}
+
+.branch-picker-row:selected {{
+    background-color: {surface_active};
+}}
+
+.branch-picker-row--busy {{
+    opacity: 0.5;
+}}
+
+.branch-picker-name {{
+    color: {text_primary};
+    font-size: 12px;
+}}
+
+.branch-picker-badge {{
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background-color: {surface_active};
+    color: {text_secondary};
+}}
+
+.branch-picker-badge--remote {{
+    color: {accent};
+}}
+
+.branch-picker-badge--busy {{
+    color: {status_needs_input};
+}}
+
 /* Context menu */
 
 popover.menu contents {{
@@ -788,6 +842,9 @@ mod tests {
         let css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
         assert!(css.contains(".overlay-warning"));
         assert!(css.contains(".overlay-muted"));
+        assert!(css.contains(".overlay-hint"));
+        assert!(css.contains(".branch-picker-scroll"));
+        assert!(css.contains(".branch-picker-badge--remote"));
     }
 
     #[test]

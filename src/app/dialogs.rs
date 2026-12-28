@@ -697,7 +697,7 @@ pub(crate) fn show_browser_error_overlay(
     });
 }
 
-/// Quick modal for creating a new Git worktree tab inside a group.
+/// Quick modal for opening an existing branch or creating a new branch in a Git worktree tab.
 /// Pressing Enter with an empty branch auto-generates a unique branch name.
 pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) + 'static>(
     overlay: &Overlay,
@@ -708,10 +708,17 @@ pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) 
 ) {
     use std::cell::Cell;
     use std::path::PathBuf;
-    use gtk4::{Box as GtkBox, Button, Entry, Label};
+    use gtk4::{
+        Box as GtkBox, Button, Entry, GestureClick, Label, ListBox, ListBoxRow, PolicyType,
+        ScrolledWindow, SelectionMode,
+    };
+
+    use crate::worktree::{BranchEntry, BranchResolution, BranchSource};
+
+    const MAX_PICKER_ROWS: usize = 50;
 
     let card = create_overlay_card();
-    card.set_width_request(380);
+    card.set_width_request(420);
 
     let title = Label::new(Some(&format!("New worktree tab — {group_name}")));
     title.add_css_class("title-3");
@@ -723,17 +730,42 @@ pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) 
     dir_subtitle.set_xalign(0.0);
     dir_subtitle.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
 
-    let branch_label = Label::new(Some("Branch (optional):"));
+    let branch_label = Label::new(Some("Branch (existing or new):"));
     branch_label.set_xalign(0.0);
 
     let branch_entry = Entry::new();
-    branch_entry.set_placeholder_text(Some("Leave empty for auto (wt/...)"));
+    branch_entry.set_placeholder_text(Some("Pick a branch or type a new name (empty = auto)"));
+
+    let hint_label = Label::new(Some("Creates a new auto-named branch (wt/\u{2026})"));
+    hint_label.add_css_class("overlay-muted");
+    hint_label.set_xalign(0.0);
+    hint_label.set_wrap(true);
+
+    // Filterable list of local & remote branches
+    let branch_list = ListBox::new();
+    branch_list.add_css_class("branch-picker-list");
+    branch_list.set_selection_mode(SelectionMode::Single);
+    branch_list.set_activate_on_single_click(false);
+
+    let branch_scroll = ScrolledWindow::new();
+    branch_scroll.add_css_class("branch-picker-scroll");
+    branch_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    branch_scroll.set_propagate_natural_height(true);
+    branch_scroll.set_max_content_height(168);
+    branch_scroll.set_child(Some(&branch_list));
+    branch_scroll.set_visible(false);
+
+    // Base ref section (hidden automatically when opening an existing branch)
+    let base_box = GtkBox::new(Orientation::Vertical, 4);
 
     let base_label = Label::new(Some("Base ref (optional):"));
     base_label.set_xalign(0.0);
 
     let base_entry = Entry::new();
     base_entry.set_placeholder_text(Some("HEAD (current branch)"));
+
+    base_box.append(&base_label);
+    base_box.append(&base_entry);
 
     let error_label = Label::new(None);
     error_label.add_css_class("overlay-error");
@@ -755,14 +787,314 @@ pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) 
     card.append(&dir_subtitle);
     card.append(&branch_label);
     card.append(&branch_entry);
-    card.append(&base_label);
-    card.append(&base_entry);
+    card.append(&hint_label);
+    card.append(&branch_scroll);
+    card.append(&base_box);
     card.append(&error_label);
     card.append(&btn_box);
 
     overlay.add_overlay(&card);
 
     let creating = Rc::new(Cell::new(false));
+    let branches_state: Rc<RefCell<Vec<BranchEntry>>> = Rc::new(RefCell::new(Vec::new()));
+
+    let submit: Rc<dyn Fn()> = {
+        let overlay = overlay.clone();
+        let card = card.clone();
+        let branch_entry = branch_entry.clone();
+        let base_entry = base_entry.clone();
+        let base_box = base_box.clone();
+        let branch_list = branch_list.clone();
+        let cancel_btn = cancel_btn.clone();
+        let create_btn = create_btn.clone();
+        let error_label = error_label.clone();
+        let creating = creating.clone();
+        let branches_state = branches_state.clone();
+        let mgr = manager.clone();
+        let group_dir = PathBuf::from(group_dir);
+        let on_created = Rc::new(on_created);
+
+        Rc::new(move || {
+            if creating.get() {
+                return;
+            }
+
+            let branch_text = branch_entry.text().to_string();
+            let resolution =
+                crate::worktree::resolve_branch_input(&branch_text, &branches_state.borrow());
+
+            if let BranchResolution::AlreadyCheckedOut { branch, path } = resolution {
+                let display = manager::display_path(&path);
+                error_label.set_text(&format!("Branch '{branch}' is already checked out at {display}"));
+                error_label.set_visible(true);
+                return;
+            }
+
+            let is_existing = matches!(
+                resolution,
+                BranchResolution::ExistingLocal(_) | BranchResolution::ExistingRemote { .. }
+            );
+            let idle_label = if is_existing { "Open" } else { "Create" };
+            let busy_label = if is_existing { "Opening\u{2026}" } else { "Creating\u{2026}" };
+
+            creating.set(true);
+            error_label.set_visible(false);
+            branch_entry.set_sensitive(false);
+            base_entry.set_sensitive(false);
+            branch_list.set_sensitive(false);
+            cancel_btn.set_sensitive(false);
+            create_btn.set_sensitive(false);
+            create_btn.set_label(busy_label);
+
+            let base_text = if base_box.is_visible() {
+                Some(base_entry.text().to_string())
+            } else {
+                None
+            };
+            let base_dir = mgr.borrow().worktree_base_dir();
+
+            let overlay_cb = overlay.clone();
+            let card_cb = card.clone();
+            let branch_cb = branch_entry.clone();
+            let base_cb = base_entry.clone();
+            let list_cb = branch_list.clone();
+            let cancel_cb = cancel_btn.clone();
+            let create_cb = create_btn.clone();
+            let err_cb = error_label.clone();
+            let creating_cb = creating.clone();
+            let mgr_cb = mgr.clone();
+            let on_created_cb = on_created.clone();
+
+            crate::worktree::create_worktree_async(
+                group_dir.clone(),
+                Some(branch_text),
+                base_text,
+                base_dir,
+                move |result| match result {
+                    Ok(created) => {
+                        overlay_cb.remove_overlay(&card_cb);
+                        on_created_cb(created);
+                        super::refocus_terminal(&mgr_cb);
+                    }
+                    Err(err) => {
+                        creating_cb.set(false);
+                        branch_cb.set_sensitive(true);
+                        base_cb.set_sensitive(true);
+                        list_cb.set_sensitive(true);
+                        cancel_cb.set_sensitive(true);
+                        create_cb.set_sensitive(true);
+                        create_cb.set_label(idle_label);
+                        err_cb.set_text(&err);
+                        err_cb.set_visible(true);
+                        branch_cb.grab_focus();
+                    }
+                },
+            );
+        })
+    };
+
+    let update_state: Rc<dyn Fn()> = {
+        let branch_entry = branch_entry.clone();
+        let base_entry = base_entry.clone();
+        let base_box = base_box.clone();
+        let hint_label = hint_label.clone();
+        let create_btn = create_btn.clone();
+        let branch_list = branch_list.clone();
+        let branch_scroll = branch_scroll.clone();
+        let branches_state = branches_state.clone();
+        let creating = creating.clone();
+        let submit = submit.clone();
+
+        Rc::new(move || {
+            let text = branch_entry.text().to_string();
+            let base_text = base_entry.text().to_string();
+            let base_trimmed = base_text.trim();
+            let branches = branches_state.borrow();
+            let resolution = crate::worktree::resolve_branch_input(&text, &branches);
+
+            hint_label.remove_css_class("overlay-muted");
+            hint_label.remove_css_class("overlay-hint");
+            hint_label.remove_css_class("overlay-warning");
+
+            match &resolution {
+                BranchResolution::AutoNew => {
+                    let from = if base_trimmed.is_empty() { "HEAD" } else { base_trimmed };
+                    hint_label.set_text(&format!(
+                        "Creates a new auto-named branch (wt/\u{2026}) from {from}"
+                    ));
+                    hint_label.add_css_class("overlay-muted");
+                    base_box.set_visible(true);
+                    if !creating.get() {
+                        create_btn.set_label("Create");
+                        create_btn.set_sensitive(true);
+                    }
+                }
+                BranchResolution::ExistingLocal(branch) => {
+                    hint_label.set_text(&format!(
+                        "Opens existing local branch '{branch}' (no new branch created)"
+                    ));
+                    hint_label.add_css_class("overlay-hint");
+                    base_box.set_visible(false);
+                    if !creating.get() {
+                        create_btn.set_label("Open");
+                        create_btn.set_sensitive(true);
+                    }
+                }
+                BranchResolution::ExistingRemote { remote, branch } => {
+                    hint_label.set_text(&format!(
+                        "Checks out remote branch '{remote}/{branch}' as local '{branch}'"
+                    ));
+                    hint_label.add_css_class("overlay-hint");
+                    base_box.set_visible(false);
+                    if !creating.get() {
+                        create_btn.set_label("Open");
+                        create_btn.set_sensitive(true);
+                    }
+                }
+                BranchResolution::AlreadyCheckedOut { branch, path } => {
+                    let display = manager::display_path(path);
+                    hint_label.set_text(&format!(
+                        "'{branch}' is already checked out at {display}"
+                    ));
+                    hint_label.add_css_class("overlay-warning");
+                    base_box.set_visible(false);
+                    if !creating.get() {
+                        create_btn.set_label("Open");
+                        create_btn.set_sensitive(false);
+                    }
+                }
+                BranchResolution::NewBranch(branch) => {
+                    let from = if base_trimmed.is_empty() { "HEAD" } else { base_trimmed };
+                    hint_label.set_text(&format!("Creates new branch '{branch}' from {from}"));
+                    hint_label.add_css_class("overlay-muted");
+                    base_box.set_visible(true);
+                    if !creating.get() {
+                        create_btn.set_label("Create");
+                        create_btn.set_sensitive(true);
+                    }
+                }
+            }
+
+            // Rebuild filtered branch list rows
+            while let Some(child) = branch_list.first_child() {
+                branch_list.remove(&child);
+            }
+
+            let query = text.trim().to_lowercase();
+            let mut shown = 0usize;
+
+            for entry in branches.iter() {
+                if shown >= MAX_PICKER_ROWS {
+                    break;
+                }
+
+                let matches = if query.is_empty() {
+                    true
+                } else {
+                    entry.name.to_lowercase().contains(&query)
+                        || match &entry.source {
+                            BranchSource::Remote(remote) => {
+                                format!("{remote}/{}", entry.name).to_lowercase().contains(&query)
+                            }
+                            BranchSource::Local => false,
+                        }
+                };
+
+                if !matches {
+                    continue;
+                }
+
+                let row = ListBoxRow::new();
+                row.add_css_class("branch-picker-row");
+                row.set_widget_name(&entry.name);
+
+                let row_box = GtkBox::new(Orientation::Horizontal, 8);
+                let name_label = Label::new(Some(&entry.name));
+                name_label.add_css_class("branch-picker-name");
+                name_label.set_xalign(0.0);
+                name_label.set_hexpand(true);
+                name_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+                let badge_label = Label::new(None);
+                badge_label.add_css_class("branch-picker-badge");
+
+                if let Some(ref wt_path) = entry.checked_out_at {
+                    badge_label.set_text("in use");
+                    badge_label.add_css_class("branch-picker-badge--busy");
+                    row.add_css_class("branch-picker-row--busy");
+                    row.set_activatable(false);
+                    row.set_selectable(false);
+                    let display = manager::display_path(wt_path);
+                    row.set_tooltip_text(Some(&format!("Already checked out at {display}")));
+                } else {
+                    match &entry.source {
+                        BranchSource::Local => {
+                            badge_label.set_text("local");
+                        }
+                        BranchSource::Remote(remote) => {
+                            badge_label.set_text(remote);
+                            badge_label.add_css_class("branch-picker-badge--remote");
+                            row.set_tooltip_text(Some(&format!("Remote branch {remote}/{}", entry.name)));
+                        }
+                    }
+
+                    let click = GestureClick::new();
+                    click.set_button(1);
+                    let entry_name = entry.name.clone();
+                    let entry_ref = branch_entry.clone();
+                    let submit_ref = submit.clone();
+                    click.connect_pressed(move |_, n_press, _, _| {
+                        entry_ref.set_text(&entry_name);
+                        entry_ref.set_position(-1);
+                        if n_press >= 2 {
+                            let submit_idle = submit_ref.clone();
+                            glib::idle_add_local_once(move || submit_idle());
+                        } else {
+                            entry_ref.grab_focus();
+                        }
+                    });
+                    row.add_controller(click);
+                }
+
+                row_box.append(&name_label);
+                row_box.append(&badge_label);
+                row.set_child(Some(&row_box));
+                branch_list.append(&row);
+                shown += 1;
+            }
+
+            branch_scroll.set_visible(shown > 0);
+        })
+    };
+
+    // Keyboard activation (Enter) on a focused branch row opens it immediately
+    {
+        let branch_entry = branch_entry.clone();
+        let submit = submit.clone();
+        branch_list.connect_row_activated(move |_, row| {
+            if !row.is_activatable() {
+                return;
+            }
+            let name = row.widget_name().to_string();
+            if !name.is_empty() {
+                branch_entry.set_text(&name);
+                branch_entry.set_position(-1);
+                submit();
+            }
+        });
+    }
+
+    // Load repository branches asynchronously so the modal appears immediately
+    {
+        let branches_state = branches_state.clone();
+        let update_state = update_state.clone();
+        crate::worktree::list_branches_async(PathBuf::from(group_dir), move |result| {
+            if let Ok(list) = result {
+                *branches_state.borrow_mut() = list;
+                update_state();
+            }
+        });
+    }
 
     let overlay_cancel = overlay.clone();
     let card_cancel = card.clone();
@@ -776,78 +1108,45 @@ pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) 
         super::refocus_terminal(&mgr_cancel);
     });
 
-    let err_on_branch = error_label.clone();
-    branch_entry.connect_changed(move |_| err_on_branch.set_visible(false));
+    {
+        let err_on_branch = error_label.clone();
+        let update_on_branch = update_state.clone();
+        branch_entry.connect_changed(move |_| {
+            err_on_branch.set_visible(false);
+            update_on_branch();
+        });
+    }
 
-    let err_on_base = error_label.clone();
-    base_entry.connect_changed(move |_| err_on_base.set_visible(false));
+    {
+        let err_on_base = error_label.clone();
+        let update_on_base = update_state.clone();
+        base_entry.connect_changed(move |_| {
+            err_on_base.set_visible(false);
+            update_on_base();
+        });
+    }
 
-    let submit = {
-        let overlay = overlay.clone();
-        let card = card.clone();
-        let branch_entry = branch_entry.clone();
-        let base_entry = base_entry.clone();
-        let cancel_btn = cancel_btn.clone();
-        let create_btn = create_btn.clone();
-        let error_label = error_label.clone();
-        let creating = creating.clone();
-        let mgr = manager.clone();
-        let group_dir = PathBuf::from(group_dir);
-        let on_created = Rc::new(on_created);
-
-        move || {
-            if creating.get() {
-                return;
+    // Down arrow in branch entry jumps straight into the first selectable branch row
+    {
+        let branch_list = branch_list.clone();
+        let branch_scroll = branch_scroll.clone();
+        let nav_controller = EventControllerKey::new();
+        nav_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == Key::Down && branch_scroll.is_visible() {
+                let mut idx = 0;
+                while let Some(row) = branch_list.row_at_index(idx) {
+                    if row.is_selectable() {
+                        branch_list.select_row(Some(&row));
+                        row.grab_focus();
+                        return glib::Propagation::Stop;
+                    }
+                    idx += 1;
+                }
             }
-            creating.set(true);
-            error_label.set_visible(false);
-            branch_entry.set_sensitive(false);
-            base_entry.set_sensitive(false);
-            cancel_btn.set_sensitive(false);
-            create_btn.set_sensitive(false);
-            create_btn.set_label("Creating\u{2026}");
-
-            let branch_text = branch_entry.text().to_string();
-            let base_text = base_entry.text().to_string();
-            let base_dir = mgr.borrow().worktree_base_dir();
-
-            let overlay_cb = overlay.clone();
-            let card_cb = card.clone();
-            let branch_cb = branch_entry.clone();
-            let base_cb = base_entry.clone();
-            let cancel_cb = cancel_btn.clone();
-            let create_cb = create_btn.clone();
-            let err_cb = error_label.clone();
-            let creating_cb = creating.clone();
-            let mgr_cb = mgr.clone();
-            let on_created_cb = on_created.clone();
-
-            crate::worktree::create_worktree_async(
-                group_dir.clone(),
-                Some(branch_text),
-                Some(base_text),
-                base_dir,
-                move |result| match result {
-                    Ok(created) => {
-                        overlay_cb.remove_overlay(&card_cb);
-                        on_created_cb(created);
-                        super::refocus_terminal(&mgr_cb);
-                    }
-                    Err(err) => {
-                        creating_cb.set(false);
-                        branch_cb.set_sensitive(true);
-                        base_cb.set_sensitive(true);
-                        cancel_cb.set_sensitive(true);
-                        create_cb.set_sensitive(true);
-                        create_cb.set_label("Create");
-                        err_cb.set_text(&err);
-                        err_cb.set_visible(true);
-                        branch_cb.grab_focus();
-                    }
-                },
-            );
-        }
-    };
+            glib::Propagation::Proceed
+        });
+        branch_entry.add_controller(nav_controller);
+    }
 
     let submit_click = submit.clone();
     create_btn.connect_clicked(move |_| submit_click());
@@ -855,7 +1154,8 @@ pub(crate) fn show_new_worktree_overlay<F: Fn(crate::worktree::CreatedWorktree) 
     let submit_branch = submit.clone();
     branch_entry.connect_activate(move |_| submit_branch());
 
-    base_entry.connect_activate(move |_| submit());
+    let submit_base = submit.clone();
+    base_entry.connect_activate(move |_| submit_base());
 
     // Escape dismisses when not mid-creation
     let key_controller = EventControllerKey::new();

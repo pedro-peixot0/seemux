@@ -1,8 +1,43 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+
+/// Origin of a Git branch shown in the worktree branch picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchSource {
+    /// Local branch under `refs/heads/<name>`.
+    Local,
+    /// Remote-tracking branch under `refs/remotes/<remote>/<name>` with no local counterpart yet.
+    Remote(String),
+}
+
+/// A Git branch discovered in a repository, plus whether it is already checked out in a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchEntry {
+    /// Short local branch name (without `refs/heads/` or `<remote>/` prefix).
+    pub name: String,
+    pub source: BranchSource,
+    /// Path of the worktree where this branch is currently checked out, if any.
+    pub checked_out_at: Option<String>,
+}
+
+/// Outcome of matching a user-typed branch string against known repository branches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchResolution {
+    /// Empty input: auto-generate a new `wt/...` branch.
+    AutoNew,
+    /// Matches a free local branch (will check out directly without creating a new branch).
+    ExistingLocal(String),
+    /// Matches a local branch already checked out in another worktree.
+    AlreadyCheckedOut { branch: String, path: String },
+    /// Matches a remote-tracking branch (will create a local tracking branch in the worktree).
+    ExistingRemote { remote: String, branch: String },
+    /// No local or remote match: will create a brand new branch.
+    NewBranch(String),
+}
 
 /// Metadata linking a seemux session tab to a managed Git worktree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,7 +297,218 @@ pub fn resolve_repo_context(dir: &Path) -> Result<(PathBuf, Option<PathBuf>), St
     Ok((main_root, rel_subdir))
 }
 
+/// List available local and remote-tracking branches for `group_dir`, annotated with
+/// any active worktree checkout paths.
+///
+/// Ordering:
+/// 1. Free local branches (most recently committed first)
+/// 2. Remote-only branches not yet present locally (most recently committed first, `origin` preferred)
+/// 3. Already checked-out local branches (so available branches appear first)
+pub fn list_branches(group_dir: &Path) -> Result<Vec<BranchEntry>, String> {
+    let (repo_root, _) = resolve_repo_context(group_dir)?;
+
+    let mut checked_out: HashMap<String, String> = HashMap::new();
+    if let Ok(list_out) = Command::new("git")
+        .args(["worktree", "list", "--porcelain"])
+        .current_dir(&repo_root)
+        .output()
+        && list_out.status.success()
+    {
+        let text = String::from_utf8_lossy(&list_out.stdout);
+        for (path, branch) in parse_worktree_list_porcelain(&text) {
+            if let Some(name) = branch {
+                checked_out.entry(name).or_insert(path);
+            }
+        }
+    }
+
+    let mut free_locals = Vec::new();
+    let mut busy_locals = Vec::new();
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    if let Ok(out) = Command::new("git")
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname:short)",
+            "refs/heads",
+        ])
+        .current_dir(&repo_root)
+        .output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let name = line.trim();
+            if name.is_empty() || !seen_names.insert(name.to_string()) {
+                continue;
+            }
+            let entry = BranchEntry {
+                name: name.to_string(),
+                source: BranchSource::Local,
+                checked_out_at: checked_out.get(name).cloned(),
+            };
+            if entry.checked_out_at.is_some() {
+                busy_locals.push(entry);
+            } else {
+                free_locals.push(entry);
+            }
+        }
+    }
+
+    let mut remote_candidates: Vec<(String, String)> = Vec::new();
+    if let Ok(out) = Command::new("git")
+        .args([
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)",
+            "refs/remotes",
+        ])
+        .current_dir(&repo_root)
+        .output()
+        && out.status.success()
+    {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let trimmed = line.trim();
+            let Some(rest) = trimmed.strip_prefix("refs/remotes/") else {
+                continue;
+            };
+            let Some((remote, short_name)) = rest.split_once('/') else {
+                continue;
+            };
+            if short_name.is_empty() || short_name == "HEAD" {
+                continue;
+            }
+            remote_candidates.push((remote.to_string(), short_name.to_string()));
+        }
+    }
+
+    // Prefer `origin` when multiple remotes expose the same branch name.
+    remote_candidates.sort_by_key(|(remote, _)| if remote == "origin" { 0u8 } else { 1u8 });
+
+    let mut remotes = Vec::new();
+    for (remote, short_name) in remote_candidates {
+        if seen_names.insert(short_name.clone()) {
+            remotes.push(BranchEntry {
+                name: short_name,
+                source: BranchSource::Remote(remote),
+                checked_out_at: None,
+            });
+        }
+    }
+
+    let mut result = Vec::with_capacity(free_locals.len() + remotes.len() + busy_locals.len());
+    result.extend(free_locals);
+    result.extend(remotes);
+    result.extend(busy_locals);
+    Ok(result)
+}
+
+/// Resolve a user's branch text input against a snapshot of known repository branches.
+pub fn resolve_branch_input(input: &str, branches: &[BranchEntry]) -> BranchResolution {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return BranchResolution::AutoNew;
+    }
+
+    // 1. Direct match against a local branch
+    if let Some(entry) = branches
+        .iter()
+        .find(|b| matches!(b.source, BranchSource::Local) && b.name == trimmed)
+    {
+        return match &entry.checked_out_at {
+            Some(path) => BranchResolution::AlreadyCheckedOut {
+                branch: entry.name.clone(),
+                path: path.clone(),
+            },
+            None => BranchResolution::ExistingLocal(entry.name.clone()),
+        };
+    }
+
+    // 2. Match `<remote>/<branch>` explicitly (e.g. `origin/feat/foo`)
+    if let Some(entry) = branches.iter().find(|b| match &b.source {
+        BranchSource::Remote(remote) => format!("{remote}/{}", b.name) == trimmed,
+        BranchSource::Local => false,
+    }) && let BranchSource::Remote(remote) = &entry.source
+    {
+        return BranchResolution::ExistingRemote {
+            remote: remote.clone(),
+            branch: entry.name.clone(),
+        };
+    }
+
+    // 3. Match short name of a remote-only branch (e.g. `feat/foo` -> `origin/feat/foo`)
+    if let Some(entry) = branches
+        .iter()
+        .find(|b| matches!(b.source, BranchSource::Remote(_)) && b.name == trimmed)
+        && let BranchSource::Remote(remote) = &entry.source
+    {
+        return BranchResolution::ExistingRemote {
+            remote: remote.clone(),
+            branch: entry.name.clone(),
+        };
+    }
+
+    BranchResolution::NewBranch(trimmed.to_string())
+}
+
+/// Look up a remote-tracking ref in `repo_root` matching either a full `<remote>/<branch>`
+/// name or a short `<branch>` name (preferring `origin`).
+/// Returns `Some((local_branch_name, full_remote_ref))`, e.g. `("feat/x", "origin/feat/x")`.
+fn find_remote_tracking_ref(repo_root: &Path, input: &str) -> Option<(String, String)> {
+    let out = Command::new("git")
+        .args(["for-each-ref", "--format=%(refname)", "refs/remotes"])
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+
+    let mut exact_remote: Option<(String, String)> = None;
+    let mut short_matches: Vec<(String, String)> = Vec::new();
+
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("refs/remotes/") else {
+            continue;
+        };
+        let Some((remote, short_name)) = rest.split_once('/') else {
+            continue;
+        };
+        if short_name.is_empty() || short_name == "HEAD" {
+            continue;
+        }
+
+        if rest == input {
+            exact_remote = Some((short_name.to_string(), rest.to_string()));
+            break;
+        }
+
+        if short_name == input {
+            short_matches.push((remote.to_string(), rest.to_string()));
+        }
+    }
+
+    if exact_remote.is_some() {
+        return exact_remote;
+    }
+
+    if let Some((_, full_ref)) = short_matches.iter().find(|(r, _)| r == "origin") {
+        return Some((input.to_string(), full_ref.clone()));
+    }
+
+    if short_matches.len() == 1 {
+        return Some((input.to_string(), short_matches[0].1.clone()));
+    }
+
+    None
+}
+
 /// Create a new Git worktree for `group_dir` under `base_dir`.
+///
+/// - If `branch_input` matches an existing free local branch, checks it out directly without
+///   creating a new branch.
+/// - If `branch_input` matches a remote-tracking branch (either `feat/x` or `origin/feat/x`),
+///   checks it out with `--track -b <branch> <remote>/<branch>`.
+/// - Otherwise creates a new branch (`-b <branch> [base_ref]`).
 pub fn create_worktree(
     group_dir: &Path,
     branch_input: Option<&str>,
@@ -271,13 +517,37 @@ pub fn create_worktree(
 ) -> Result<CreatedWorktree, String> {
     let (repo_root, rel_subdir) = resolve_repo_context(group_dir)?;
 
-    let branch = branch_input
+    let raw_input = branch_input
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(generate_auto_branch_name);
+        .map(String::from);
 
     let base_ref = base_ref.map(str::trim).filter(|s| !s.is_empty());
+
+    // Resolve whether the input refers to a remote-tracking ref (e.g. `origin/feat/x` or `feat/x`)
+    // when no local branch of the exact name exists.
+    let (branch, matched_remote_ref) = match raw_input {
+        None => (generate_auto_branch_name(), None),
+        Some(input) => {
+            let local_ref = format!("refs/heads/{input}");
+            let local_exists = Command::new("git")
+                .args(["show-ref", "--verify", "--quiet", &local_ref])
+                .current_dir(&repo_root)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if local_exists {
+                (input, None)
+            } else if let Some((local_name, full_remote)) =
+                find_remote_tracking_ref(&repo_root, &input)
+            {
+                (local_name, Some(full_remote))
+            } else {
+                (input, None)
+            }
+        }
+    };
 
     // Validate branch name syntax before calling worktree add.
     let check_ref = Command::new("git")
@@ -333,6 +603,13 @@ pub fn create_worktree(
             ));
         }
         cmd.args(["worktree", "add", &wt_path_str, &branch]);
+    } else if let Some(remote_ref) = matched_remote_ref {
+        if base_ref.is_some() {
+            return Err(format!(
+                "Remote branch '{remote_ref}' already exists — leave Base ref empty to check it out"
+            ));
+        }
+        cmd.args(["worktree", "add", "--track", "-b", &branch, &wt_path_str, &remote_ref]);
     } else {
         cmd.args(["worktree", "add", "-b", &branch, &wt_path_str]);
         if let Some(base) = base_ref {
@@ -491,6 +768,14 @@ pub fn remove_worktree(
     }
 
     Ok(())
+}
+
+/// Asynchronous wrapper around [`list_branches`] for the GTK main thread.
+pub fn list_branches_async<F: Fn(Result<Vec<BranchEntry>, String>) + 'static>(
+    group_dir: PathBuf,
+    callback: F,
+) {
+    crate::git::run_async(move || list_branches(&group_dir), callback);
 }
 
 /// Asynchronous wrapper around [`create_worktree`] for the GTK main thread.
@@ -761,6 +1046,158 @@ detached
         assert_eq!(
             status.warning_summary().as_deref(),
             Some("1 unpushed commit")
+        );
+    }
+
+    #[test]
+    fn create_worktree_tracks_remote_branch_without_forking_head() {
+        let origin_tmp = tempfile::tempdir().unwrap();
+        let clone_tmp = tempfile::tempdir().unwrap();
+        let base_tmp = tempfile::tempdir().unwrap();
+
+        let run_in = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .expect("git command should run");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+
+        // Set up an origin repo with a distinct commit on `feat/remote-only`
+        init_git_repo(origin_tmp.path());
+        run_in(origin_tmp.path(), &["checkout", "-b", "feat/remote-only"]);
+        fs::write(origin_tmp.path().join("remote.txt"), "from remote\n").unwrap();
+        run_in(origin_tmp.path(), &["add", "remote.txt"]);
+        run_in(origin_tmp.path(), &["commit", "-m", "remote commit"]);
+        run_in(origin_tmp.path(), &["checkout", "main"]);
+
+        // Clone origin so `clone_tmp` only has local `main` and remote `origin/feat/remote-only`
+        run_in(
+            clone_tmp.path(),
+            &["clone", origin_tmp.path().to_str().unwrap(), "."],
+        );
+
+        // `list_branches` should expose `feat/remote-only` as Remote("origin") and `main` as checked out
+        let branches = list_branches(clone_tmp.path()).expect("should list branches");
+        let remote_entry = branches
+            .iter()
+            .find(|b| b.name == "feat/remote-only")
+            .expect("should include remote-only branch");
+        assert_eq!(remote_entry.source, BranchSource::Remote("origin".to_string()));
+        assert_eq!(remote_entry.checked_out_at, None);
+
+        let main_entry = branches
+            .iter()
+            .find(|b| b.name == "main")
+            .expect("should include local main");
+        assert_eq!(main_entry.source, BranchSource::Local);
+        assert!(main_entry.checked_out_at.is_some());
+
+        // `resolve_branch_input` recognizes both short name and `origin/...`
+        assert_eq!(
+            resolve_branch_input("feat/remote-only", &branches),
+            BranchResolution::ExistingRemote {
+                remote: "origin".to_string(),
+                branch: "feat/remote-only".to_string(),
+            }
+        );
+        assert_eq!(
+            resolve_branch_input("origin/feat/remote-only", &branches),
+            BranchResolution::ExistingRemote {
+                remote: "origin".to_string(),
+                branch: "feat/remote-only".to_string(),
+            }
+        );
+        assert!(matches!(
+            resolve_branch_input("main", &branches),
+            BranchResolution::AlreadyCheckedOut { ref branch, .. } if branch == "main"
+        ));
+        assert_eq!(
+            resolve_branch_input("brand-new", &branches),
+            BranchResolution::NewBranch("brand-new".to_string())
+        );
+        assert_eq!(resolve_branch_input("   ", &branches), BranchResolution::AutoNew);
+
+        // Creating a worktree by typing `feat/remote-only` checks out the remote commit & sets upstream
+        let created = create_worktree(
+            clone_tmp.path(),
+            Some("feat/remote-only"),
+            None,
+            base_tmp.path(),
+        )
+        .expect("should check out remote branch");
+
+        assert_eq!(created.info.branch, "feat/remote-only");
+        assert_eq!(
+            fs::read_to_string(Path::new(&created.info.path).join("remote.txt")).unwrap(),
+            "from remote\n"
+        );
+
+        let upstream = Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+            .current_dir(&created.info.path)
+            .output()
+            .unwrap();
+        assert!(upstream.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&upstream.stdout).trim(),
+            "origin/feat/remote-only"
+        );
+    }
+
+    #[test]
+    fn create_worktree_accepts_explicit_origin_prefix() {
+        let origin_tmp = tempfile::tempdir().unwrap();
+        let clone_tmp = tempfile::tempdir().unwrap();
+        let base_tmp = tempfile::tempdir().unwrap();
+
+        let run_in = |dir: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+        };
+
+        init_git_repo(origin_tmp.path());
+        run_in(origin_tmp.path(), &["checkout", "-b", "release/v2"]);
+        fs::write(origin_tmp.path().join("ver.txt"), "2.0\n").unwrap();
+        run_in(origin_tmp.path(), &["add", "ver.txt"]);
+        run_in(origin_tmp.path(), &["commit", "-m", "v2"]);
+        run_in(origin_tmp.path(), &["checkout", "main"]);
+
+        run_in(
+            clone_tmp.path(),
+            &["clone", origin_tmp.path().to_str().unwrap(), "."],
+        );
+
+        let created = create_worktree(
+            clone_tmp.path(),
+            Some("origin/release/v2"),
+            None,
+            base_tmp.path(),
+        )
+        .expect("should check out origin/release/v2 as local release/v2");
+
+        assert_eq!(created.info.branch, "release/v2");
+        assert_eq!(
+            fs::read_to_string(Path::new(&created.info.path).join("ver.txt")).unwrap(),
+            "2.0\n"
         );
     }
 }

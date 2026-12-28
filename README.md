@@ -161,7 +161,7 @@ In addition to traditional splits inside a single tab (`Ctrl+Shift+H` / `Ctrl+Sh
 
 - Create named groups via **`Ctrl+Shift+G`** or the sidebar **`+ New Group`** button, and drag tabs between groups.
 - Right-click a group header to configure an **initial working directory** and toggle **Worktree Mode**.
-- Press **`Ctrl+Shift+K`** (or click `+` in a Worktree Mode group) to create a new session backed by an isolated `git worktree` (stored under `~/.local/share/seemux/worktrees` by default, or `worktree_base_dir` in `config.toml`).
+- Press **`Ctrl+Shift+K`** (or click `+` in a Worktree Mode group) to open an **existing local/remote branch** (via the built-in filterable branch picker — no new branch created) or create a new branch backed by an isolated `git worktree` (stored under `~/.local/share/seemux/worktrees` by default, or `worktree_base_dir` in `config.toml`).
 - Closing a worktree tab inspects the worktree for uncommitted changes or unpushed commits and prompts you to **Keep Worktree** or **Remove Worktree** (with an optional checkbox to delete the local branch).
 - Collapsing a group (`Ctrl+Shift+.` or clicking its header) hides its tabs and aggregates the highest-priority status dot and unread notification count right onto the group header.
 
