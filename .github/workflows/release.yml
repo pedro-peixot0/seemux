@@ -89,6 +89,7 @@ jobs:
 
       - name: Package release tarball
         id: package
+        shell: bash
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
@@ -132,6 +133,7 @@ jobs:
 
       - name: Build portable AppImage
         id: appimage
+        shell: bash
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
