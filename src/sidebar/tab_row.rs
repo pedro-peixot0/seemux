@@ -212,6 +212,13 @@ impl TabRow {
         }
     }
 
+    pub fn set_split_visible(&self, visible: bool) {
+        if visible {
+            self.container.add_css_class("split-visible");
+        } else {
+            self.container.remove_css_class("split-visible");
+        }
+    }
     pub fn is_active(&self) -> bool {
         self.container.has_css_class("active")
     }
@@ -518,12 +525,26 @@ impl TabRow {
         self.close_btn.add_controller(gesture);
     }
 
-    /// Set up right-click context menu with Rename Tab, Close, Close Others.
+    /// Set up right-click context menu with Rename Tab, Open in Split, Close, Close Others.
     pub fn setup_context_menu(&self, session_id: &str) {
         let menu = gio::Menu::new();
         menu.append(Some("Rename Tab"), Some(&format!("win.tab-rename('{session_id}')")));
-        menu.append(Some("Close"), Some(&format!("win.tab-close('{session_id}')")));
-        menu.append(Some("Close Others"), Some(&format!("win.tab-close-others('{session_id}')")));
+
+        let split_section = gio::Menu::new();
+        split_section.append(
+            Some("Open in Split (Right)"),
+            Some(&format!("win.tab-split-h('{session_id}')")),
+        );
+        split_section.append(
+            Some("Open in Split (Down)"),
+            Some(&format!("win.tab-split-v('{session_id}')")),
+        );
+        menu.append_section(None, &split_section);
+
+        let close_section = gio::Menu::new();
+        close_section.append(Some("Close"), Some(&format!("win.tab-close('{session_id}')")));
+        close_section.append(Some("Close Others"), Some(&format!("win.tab-close-others('{session_id}')")));
+        menu.append_section(None, &close_section);
 
         let popover = PopoverMenu::from_model(Some(&menu));
         popover.set_parent(&self.container);

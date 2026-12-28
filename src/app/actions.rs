@@ -69,6 +69,26 @@ pub(crate) fn register_tab_actions(
     });
     window.add_action(&action);
 
+    // tab-split-h (open session side-by-side in split screen)
+    let mgr = manager.clone();
+    let action = gio::SimpleAction::new("tab-split-h", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(id) = param.and_then(|v| v.get::<String>()) else { return };
+        mgr.borrow_mut()
+            .open_in_split(&id, crate::session::split_layout::SplitOrientation::Horizontal);
+    });
+    window.add_action(&action);
+
+    // tab-split-v (open session stacked in split screen)
+    let mgr = manager.clone();
+    let action = gio::SimpleAction::new("tab-split-v", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(id) = param.and_then(|v| v.get::<String>()) else { return };
+        mgr.borrow_mut()
+            .open_in_split(&id, crate::session::split_layout::SplitOrientation::Vertical);
+    });
+    window.add_action(&action);
+
     // tab-close
     let mgr = manager.clone();
     let sidebar_close = sidebar.clone();

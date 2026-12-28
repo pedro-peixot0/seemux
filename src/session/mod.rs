@@ -1,5 +1,6 @@
 pub mod agent_detect;
 pub mod manager;
+pub mod split_layout;
 
 use serde::{Deserialize, Serialize};
 
