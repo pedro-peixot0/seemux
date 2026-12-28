@@ -21,6 +21,28 @@ fn atomic_write(path: &Path, contents: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+pub const DEFAULT_ZOOM: f64 = 1.0;
+pub const MIN_ZOOM: f64 = 0.5;
+pub const MAX_ZOOM: f64 = 3.0;
+pub const ZOOM_STEP: f64 = 0.1;
+
+/// Clamp a zoom factor into `[MIN_ZOOM, MAX_ZOOM]` and round to 2 decimal places
+/// to avoid floating-point drift (e.g. `1.3000000000000003`).
+pub fn clamp_zoom(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return DEFAULT_ZOOM;
+    }
+
+    let clamped = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+    (clamped * 100.0).round() / 100.0
+}
+
+/// Adjust a zoom factor by `delta_steps` increments of `ZOOM_STEP`.
+pub fn step_zoom(current: f64, delta_steps: i32) -> f64 {
+    let base = if current.is_finite() { current } else { DEFAULT_ZOOM };
+    clamp_zoom(base + f64::from(delta_steps) * ZOOM_STEP)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -52,6 +74,8 @@ pub struct Config {
     /// Optional override for the base directory where managed Git worktrees are stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_base_dir: Option<String>,
+    #[serde(default = "default_zoom")]
+    pub zoom: f64,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -64,6 +88,7 @@ fn default_agent_commands() -> BTreeMap<String, String> {
         ("opencode".to_string(), "mia launch opencode".to_string()),
     ])
 }
+fn default_zoom() -> f64 { DEFAULT_ZOOM }
 
 impl Default for Config {
     fn default() -> Self {
@@ -85,6 +110,7 @@ impl Default for Config {
             enable_emoji_sequences: false,
             agent_commands: default_agent_commands(),
             worktree_base_dir: None,
+            zoom: default_zoom(),
         }
     }
 }
@@ -100,6 +126,7 @@ impl Config {
                         if !config.claude_aliases.iter().any(|a| a == "claude") {
                             config.claude_aliases.push("claude".to_string());
                         }
+                        config.zoom = clamp_zoom(config.zoom);
 
                         return config;
                     },
@@ -297,6 +324,7 @@ mod tests {
                 ("opencode".to_string(), "wrapper opencode".to_string()),
             ]),
             worktree_base_dir: None,
+            zoom: 1.3,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -314,6 +342,7 @@ mod tests {
             parsed.agent_commands.get("opencode").map(String::as_str),
             Some("wrapper opencode"),
         );
+        assert_eq!(parsed.zoom, 1.3);
     }
 
     #[test]
@@ -334,6 +363,32 @@ mod tests {
             parsed.agent_commands.get("opencode").map(String::as_str),
             Some("mia launch opencode"),
         );
+        assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
+    }
+
+    #[test]
+    fn zoom_clamp_and_step() {
+        assert_eq!(clamp_zoom(1.0), 1.0);
+        assert_eq!(clamp_zoom(0.1), MIN_ZOOM);
+        assert_eq!(clamp_zoom(9.0), MAX_ZOOM);
+        assert_eq!(clamp_zoom(f64::NAN), DEFAULT_ZOOM);
+        assert_eq!(clamp_zoom(f64::INFINITY), DEFAULT_ZOOM);
+
+        // Avoid floating-point drift across repeated increments
+        let mut z = DEFAULT_ZOOM;
+        for _ in 0..3 {
+            z = step_zoom(z, 1);
+        }
+        assert_eq!(z, 1.3);
+
+        for _ in 0..3 {
+            z = step_zoom(z, -1);
+        }
+        assert_eq!(z, 1.0);
+
+        // Clamps at bounds
+        assert_eq!(step_zoom(MIN_ZOOM, -1), MIN_ZOOM);
+        assert_eq!(step_zoom(MAX_ZOOM, 1), MAX_ZOOM);
     }
 
     #[test]
