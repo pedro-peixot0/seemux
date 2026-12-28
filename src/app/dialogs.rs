@@ -158,14 +158,16 @@ fn create_overlay_card() -> gtk4::Box {
     card
 }
 
-/// Generic centered entry-form overlay. Both "New Group" and "Rename Group" are thin wrappers.
-fn show_entry_overlay<F: Fn(String) + 'static>(
+/// Generic centered entry-form overlay.
+#[allow(clippy::too_many_arguments)]
+fn show_entry_overlay_inner<F: Fn(String) + 'static>(
     overlay: &Overlay,
     manager: &Rc<RefCell<SessionManager>>,
     label_text: &str,
     prefill: Option<&str>,
     placeholder: Option<&str>,
     button_label: &str,
+    allow_empty: bool,
     on_submit: F,
 ) {
     use gtk4::{Box as GtkBox, Button, Entry, Label};
@@ -219,7 +221,7 @@ fn show_entry_overlay<F: Fn(String) + 'static>(
         move || {
             let name = entry.text().to_string();
 
-            if !name.is_empty() {
+            if allow_empty || !name.is_empty() {
                 on_submit(name);
             }
 
@@ -253,6 +255,27 @@ fn show_entry_overlay<F: Fn(String) + 'static>(
     if prefill.is_some() {
         entry.select_region(0, -1);
     }
+}
+
+fn show_entry_overlay<F: Fn(String) + 'static>(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    label_text: &str,
+    prefill: Option<&str>,
+    placeholder: Option<&str>,
+    button_label: &str,
+    on_submit: F,
+) {
+    show_entry_overlay_inner(
+        overlay,
+        manager,
+        label_text,
+        prefill,
+        placeholder,
+        button_label,
+        false,
+        on_submit,
+    );
 }
 
 pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'static>(
@@ -478,6 +501,24 @@ pub(crate) fn show_rename_group_overlay<F: Fn(String) + 'static>(
         Some(current_name),
         None,
         "Rename",
+        on_rename,
+    );
+}
+
+pub(crate) fn show_rename_tab_overlay<F: Fn(String) + 'static>(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    current_title: &str,
+    on_rename: F,
+) {
+    show_entry_overlay_inner(
+        overlay,
+        manager,
+        "Rename tab (leave empty to reset):",
+        Some(current_title),
+        Some("Automatic name"),
+        "Rename",
+        true,
         on_rename,
     );
 }

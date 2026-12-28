@@ -73,6 +73,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let mgr = manager.clone();
     let notif_for_keys = notification_store.clone();
     let sidebar_for_keys = sidebar.clone();
+    let window_for_keys = window.clone();
 
     key_controller.connect_key_pressed(move |_, key, keycode, modifiers| {
         // Wrap the entire handler in catch_unwind to prevent aborting the process
@@ -93,10 +94,14 @@ pub(crate) fn setup_keyboard_shortcuts(
         let number_keys = matches!(key, Key::_1 | Key::_2 | Key::_3 | Key::_4 | Key::_5 | Key::_6 | Key::_7 | Key::_8 | Key::_9);
         let zoom_action = match_zoom_shortcut(key, ctrl, shift, alt);
 
+        let is_rename_tab = (!ctrl && !shift && !alt && key == Key::F2)
+            || (ctrl && shift && !alt && key == Key::R);
+
         #[allow(clippy::nonminimal_bool)]
         let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::N | Key::H | Key::E | Key::G | Key::K | Key::O | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || zoom_action.is_some()
+            || is_rename_tab
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -124,6 +129,18 @@ pub(crate) fn setup_keyboard_shortcuts(
                 ZoomAction::In => state_for_keys.adjust_zoom(1),
                 ZoomAction::Out => state_for_keys.adjust_zoom(-1),
                 ZoomAction::Reset => state_for_keys.reset_zoom(),
+            }
+            return glib::Propagation::Stop;
+        }
+
+        if is_rename_tab {
+            let active_id = mgr.borrow().active_id().map(String::from);
+            if let Some(id) = active_id {
+                let _ = gtk4::prelude::WidgetExt::activate_action(
+                    &window_for_keys,
+                    "win.tab-rename",
+                    Some(&id.to_variant()),
+                );
             }
             return glib::Propagation::Stop;
         }
