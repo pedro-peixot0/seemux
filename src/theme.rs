@@ -177,10 +177,6 @@ r#"
     background-color: alpha({color}, 0.55);
 }}
 
-.tab-row.tab-color-{i}:not(.active):not(.split-visible) .active-indicator {{
-    background-color: alpha({color}, 0.25);
-}}
-
 .session-slot.tab-color-{i} {{
     border-color: alpha({color}, 0.35);
 }}
@@ -746,6 +742,16 @@ paned.sidebar-locked > separator {{
     min-height: 22px;
 }}
 
+.session-slot.dragging {{
+    opacity: 0.45;
+}}
+
+.session-slot-grip {{
+    color: {text_muted};
+    font-size: {fs_11};
+    margin-right: 2px;
+}}
+
 .session-slot-title {{
     color: {text_secondary};
     font-size: {fs_11};
@@ -756,6 +762,7 @@ paned.sidebar-locked > separator {{
     color: {text_primary};
 }}
 
+.session-slot-action-btn,
 .session-slot-close-btn {{
     padding: 0 {pad_4};
     min-width: {sz_16};
@@ -767,6 +774,7 @@ paned.sidebar-locked > separator {{
     font-size: {fs_12};
 }}
 
+.session-slot-action-btn:hover,
 .session-slot-close-btn:hover {{
     color: {text_primary};
     background-color: {surface_hover};
@@ -868,6 +876,8 @@ mod tests {
         let css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
         for i in 0..TAB_COLOR_COUNT {
             assert!(css.contains(&format!(".tab-row.tab-color-{i}.active")));
+            assert!(css.contains(&format!(".tab-row.tab-color-{i}.split-visible:not(.active)")));
+            assert!(!css.contains(&format!(".tab-row.tab-color-{i}:not(.active):not(.split-visible)")));
             assert!(css.contains(&format!(".session-slot.tab-color-{i}.session-slot--focused")));
         }
         assert_eq!(tab_color_class(0), "tab-color-0");

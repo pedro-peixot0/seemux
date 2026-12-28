@@ -89,6 +89,35 @@ pub(crate) fn register_tab_actions(
     });
     window.add_action(&action);
 
+    // split-rotate-slot (flip H <-> V on the split containing a slot)
+    let mgr = manager.clone();
+    let action = gio::SimpleAction::new("split-rotate-slot", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(slot_id) = param.and_then(|v| v.get::<String>()) else { return };
+        mgr.borrow_mut().toggle_split_orientation_for_slot(&slot_id);
+    });
+    window.add_action(&action);
+
+    // split-preset (reorganize visible split panes into a preset layout)
+    let mgr = manager.clone();
+    let action = gio::SimpleAction::new("split-preset", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(name) = param.and_then(|v| v.get::<String>()) else { return };
+        if let Some(preset) = crate::session::split_layout::LayoutPreset::from_action_name(&name) {
+            mgr.borrow_mut().apply_layout_preset(preset);
+        }
+    });
+    window.add_action(&action);
+
+    // split-close-slot (close a split slot without destroying its session)
+    let mgr = manager.clone();
+    let action = gio::SimpleAction::new("split-close-slot", Some(&String::static_variant_type()));
+    action.connect_activate(move |_, param| {
+        let Some(slot_id) = param.and_then(|v| v.get::<String>()) else { return };
+        mgr.borrow_mut().close_split_slot(&slot_id);
+    });
+    window.add_action(&action);
+
     // tab-close
     let mgr = manager.clone();
     let sidebar_close = sidebar.clone();

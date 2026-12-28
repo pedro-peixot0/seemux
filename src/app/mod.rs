@@ -51,9 +51,12 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     stack.set_vexpand(true);
     stack.set_transition_type(StackTransitionType::None);
 
+    let terminal_overlay = Overlay::new();
+    terminal_overlay.set_child(Some(&stack));
+
     let paned = Paned::new(Orientation::Horizontal);
     paned.set_start_child(Some(&sidebar.container));
-    paned.set_end_child(Some(&stack));
+    paned.set_end_child(Some(&terminal_overlay));
     paned.set_position(config.borrow().sidebar_width);
     paned.set_wide_handle(true);
     paned.set_shrink_start_child(false);
@@ -68,6 +71,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let manager = SessionManager::new(
         stack.clone(), sidebar.clone(), socket_path, config.clone(), notification_store.clone(),
     );
+    SessionManager::attach_drop_overlay(&manager, &terminal_overlay);
     state.register_manager(&manager);
 
     // Wrap content in overlay for centered dialogs
@@ -666,11 +670,13 @@ pub(crate) fn wire_tab_lifecycle(
     _notification_store: &Rc<RefCell<NotificationStore>>,
     session_id: &str,
 ) {
-    // Click to select (or Ctrl+Click to open side-by-side in split screen)
+    // Click to select, Ctrl+Click to split side-by-side (right), Ctrl+Shift+Click to split stacked (down)
     let mgr = manager.clone();
-    sidebar.wire_tab_click(session_id, move |id, ctrl| {
+    sidebar.wire_tab_click(session_id, move |id, ctrl, shift| {
         if let Ok(mut m) = mgr.try_borrow_mut() {
-            if ctrl {
+            if ctrl && shift {
+                m.open_in_split(&id, crate::session::split_layout::SplitOrientation::Vertical);
+            } else if ctrl {
                 m.open_in_split(&id, crate::session::split_layout::SplitOrientation::Horizontal);
             } else {
                 m.switch_to(&id);

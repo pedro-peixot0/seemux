@@ -98,7 +98,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || (ctrl && shift && !alt && key == Key::R);
 
         #[allow(clippy::nonminimal_bool)]
-        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::O | Key::Page_Up | Key::Page_Down))
+        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || zoom_action.is_some()
             || is_rename_tab
@@ -256,6 +256,16 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         if ctrl && shift && key == Key::X {
             mgr.borrow_mut().close_focused_split_slot();
+            return glib::Propagation::Stop;
+        }
+
+        if ctrl && shift && key == Key::L {
+            mgr.borrow_mut().toggle_focused_split_orientation();
+            return glib::Propagation::Stop;
+        }
+
+        if ctrl && shift && key == Key::P {
+            mgr.borrow_mut().cycle_layout_preset();
             return glib::Propagation::Stop;
         }
 

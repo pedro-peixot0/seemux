@@ -43,7 +43,7 @@
 
 ## Highlights in v2
 
-- **Multi-Session Split Screen with Synced Colors** — View multiple independent sessions side by side (`Ctrl+Click` any sidebar tab or right-click → *Open in Split*). Each session gets an 8-color palette identity synchronized between its sidebar indicator rail and its split pane border and header.
+- **Multi-Session Split Screen with Dynamic Colors & IDE Drag-and-Drop** — View and organize multiple independent sessions in flexible horizontal, vertical, grid, or main+stack layouts (`Ctrl+Click` / `Ctrl+Shift+Click`, or drag tabs/panel headers onto visual drop zones to split, move, swap, or replace panes). Dynamic 8-color palette indicators activate exclusively in split view with zero color collisions.
 - **Tab Groups & Managed Git Worktrees** — Organize work into named, collapsible groups with an optional working directory. Enable **Worktree Mode** to spin up isolated Git worktrees per tab (`Ctrl+Shift+K`), with automatic dirty/unpushed safeguards when closing a worktree tab.
 - **AI Coding Agent Integration (Claude Code, OpenCode & Pi)** — Real-time status pills (`Running`, `Needs input`, `Completed`, `Error`), unread notification badges with previews, desktop notifications via Unix socket hooks, automatic session resume across restarts with preserved CLI flags, customizable `[agent_commands]`, and automatic GitHub PR detection (`gh pr`).
 - **Unified Zoom & Persistent Session Renaming** — Zoom both terminal text and sidebar UI together (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`) persisted to `config.toml`. Rename any session inline (`F2` / `Ctrl+Shift+R`) with a persistent `custom_title` that overrides automatic titles.
@@ -149,13 +149,14 @@ SEEMUX_INSTANCE=work seemux
 
 ### Multi-Session Split Screen
 
-In addition to traditional splits inside a single tab (`Ctrl+Shift+H` / `Ctrl+Shift+E`), **seemux v2** lets you display multiple independent sidebar sessions simultaneously in a split layout:
+In addition to traditional splits inside a single tab (`Ctrl+Shift+H` / `Ctrl+Shift+E`), **seemux v2** lets you display and rearrange multiple independent sidebar sessions in flexible layouts:
 
-- **`Ctrl+Click`** any tab in the sidebar to open it side by side with the current session.
-- **Right-click** any tab → **Open in Split (Right)** or **Open in Split (Down)** to arrange arbitrary horizontal/vertical session grids.
+- **`Ctrl+Click`** any sidebar tab to open it side by side (right), or **`Ctrl+Shift+Click`** to stack it below.
+- **IDE-style Drag-and-Drop**: drag any sidebar tab or split pane header (`⋮⋮`) over any terminal area to preview directional drop zones (**Left / Right / Up / Down** to split or move, **Center** to replace or swap) without interrupting running terminal processes.
+- **Quick layout controls**: press **`Ctrl+Shift+L`** (or click `⇄` on a pane header) to rotate a split between horizontal and vertical, press **`Ctrl+Shift+P`** to cycle presets, or right-click any pane header to pick **Side by Side**, **Stacked**, **Grid**, or **Main + Stack**.
 - Navigate between split panes with **`Alt+h` / `Alt+j` / `Alt+k` / `Alt+l`**.
 - Close the focused multi-session slot with **`Ctrl+Shift+X`** (the underlying session stays alive in the sidebar).
-- Every session has a distinct color from the theme's 8-color palette, keeping the sidebar rail and split pane frame/header visually synced at a glance.
+- **Dynamic split-only colors**: the 8-color palette activates exclusively while in split view, always picking an unused color (zero collisions up to 8 visible panes) and releasing colors as soon as a tab leaves the split.
 
 ### Tab Groups & Git Worktrees
 
@@ -249,6 +250,9 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+Click` *(sidebar tab)* | Open session side by side in multi-session split screen |
+| `Ctrl+Shift+Click` *(sidebar tab)* | Open session stacked below in multi-session split screen |
+| `Ctrl+Shift+L` | Rotate focused multi-session split orientation (Horizontal ↔ Vertical) |
+| `Ctrl+Shift+P` | Cycle multi-session layout presets (Side by Side / Stacked / Grid / Main + Stack) |
 | `Ctrl+Shift+X` | Close focused multi-session split slot (keeps session open in sidebar) |
 | `Ctrl+Shift+H` | Split horizontal (new pane inside current tab) |
 | `Ctrl+Shift+E` | Split vertical (new pane inside current tab) |
@@ -283,7 +287,8 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 - **Terminal right-click**: Copy, Paste, Split Horizontal, Split Vertical, Close — plus *Open in Editor (neovim)* / *Open with external App* on `file://` links, or *Open URL* on web links.
 - **Tab right-click**: Rename Tab, Open in Split (Right), Open in Split (Down), Close, Close Others.
 - **Group header right-click**: Rename Group, Set Working Directory, Toggle Worktree Mode, Delete Group.
-- **Drag and Drop**: Drag tabs to reorder within a group or move them between groups.
+- **Split pane header right-click**: Rotate Split (`H ↔ V`), Layout Presets (*Side by Side*, *Stacked*, *Grid*, *Main + Stack*), Close Split Pane.
+- **Drag and Drop**: Drag tabs to reorder within/between groups, drag tabs onto terminals to split/replace with visual drop zones, or drag split pane headers to move/swap panels.
 
 </details>
 

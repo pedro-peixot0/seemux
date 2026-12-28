@@ -1,4 +1,5 @@
 pub mod agent_detect;
+pub mod drop_overlay;
 pub mod manager;
 pub mod split_layout;
 
@@ -81,9 +82,6 @@ pub struct Session {
     /// Managed Git worktree metadata when this tab was opened in a dedicated worktree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<crate::worktree::WorktreeInfo>,
-    /// Round-robin palette slot index used to color the tab indicator and split slot border.
-    #[serde(default)]
-    pub color_index: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -145,7 +143,6 @@ impl Session {
             cwd: None,
             group_id: DEFAULT_GROUP.to_string(),
             worktree: None,
-            color_index: 0,
         }
     }
 

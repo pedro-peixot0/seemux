@@ -5,21 +5,26 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use gtk4::gdk;
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{Button, GestureClick, Label, Orientation, Paned, Stack, Widget};
+use gtk4::{Button, GestureClick, Label, Orientation, Overlay, Paned, PopoverMenu, Stack, Widget};
 
 use crate::config::{Config, SavedSession, SessionState};
 use crate::notifications::{Notification, NotificationStore};
 use crate::session::agent_detect;
+use crate::session::drop_overlay::{DropOverlay, DropPreview, parse_hex_rgb};
 use crate::session::split_layout::{
-    SelectOutcome, SessionSplitLayout, SplitOrientation, SplitOutcome, ViewportNode,
+    DropOutcome, DropZone, LayoutPreset, SelectOutcome, SessionSplitLayout, SplitOrientation,
+    SplitOutcome, ViewportNode, compute_drop_zone,
 };
 use crate::session::{PendingResume, Session, SessionStatus};
 use crate::sidebar::Sidebar;
 use crate::terminal::{Direction, VteTerminal, SplitView};
 
 const MULTI_SPLIT_PAGE: &str = "__multi_session_split__";
+const PANEL_DRAG_PREFIX: &str = "seemux-slot:";
 
 enum SpawnAction<'a> {
     Shell,
@@ -235,14 +240,18 @@ pub struct SessionManager {
     bell_timestamps: Rc<RefCell<HashMap<String, i64>>>,
     /// Multi-session split screen layout (tracks visible session slots + focused slot)
     split_layout: SessionSplitLayout,
-    /// Active slot wrapper boxes while in multi-session split mode (`session_id -> slot box`)
-    slot_containers: HashMap<String, gtk4::Box>,
+    /// Active slot wrapper boxes while in multi-session split mode (`session_id -> (slot_id, slot box)`)
+    slot_containers: HashMap<String, (String, gtk4::Box)>,
     /// Active slot header title labels while in multi-session split mode (`session_id -> label`)
     slot_title_labels: Rc<RefCell<HashMap<String, Label>>>,
     /// Weak self-handle used by split slot header buttons/clicks
     self_weak: Weak<RefCell<SessionManager>>,
-    /// Round-robin counter assigning each new session a distinct palette color index
-    next_color_index: Cell<usize>,
+    /// Session ID currently being dragged via a `.session-slot-header` (empty when idle)
+    dragging_panel_session_id: Rc<RefCell<String>>,
+    /// Cairo overlay rendering IDE-style drop zones above the terminal stack
+    drop_overlay: Rc<DropOverlay>,
+    /// Shared context menu popover parented to `stack` for `.session-slot-header` right-clicks
+    slot_header_popover: PopoverMenu,
 }
 
 impl SessionManager {
@@ -253,6 +262,16 @@ impl SessionManager {
         config: Rc<RefCell<Config>>,
         notification_store: Rc<RefCell<NotificationStore>>,
     ) -> Rc<RefCell<Self>> {
+        let drop_overlay = Rc::new(DropOverlay::new());
+        let slot_header_popover = PopoverMenu::from_model(None::<&gio::MenuModel>);
+        slot_header_popover.set_parent(&stack);
+        slot_header_popover.set_has_arrow(false);
+
+        let overlay_for_drag_end = drop_overlay.clone();
+        sidebar.set_on_tab_drag_end(move || {
+            overlay_for_drag_end.clear();
+        });
+
         let mgr = Rc::new(RefCell::new(Self {
             sessions: Vec::new(),
             split_views: HashMap::new(),
@@ -273,11 +292,221 @@ impl SessionManager {
             slot_containers: HashMap::new(),
             slot_title_labels: Rc::new(RefCell::new(HashMap::new())),
             self_weak: Weak::new(),
-            next_color_index: Cell::new(0),
+            dragging_panel_session_id: Rc::new(RefCell::new(String::new())),
+            drop_overlay,
+            slot_header_popover,
         }));
 
         mgr.borrow_mut().self_weak = Rc::downgrade(&mgr);
         mgr
+    }
+
+    /// Attach the Cairo drop-zone preview overlay and Capture-phase DropTarget
+    /// to the `Overlay` wrapping `self.stack`.
+    ///
+    /// Using Capture phase + `connect_accept` gated on internal drag state ensures:
+    /// - Internal sidebar tab & panel header drags are intercepted before VTE sees them.
+    /// - External text/file drags pass through untouched to `VteTerminal`.
+    pub fn attach_drop_overlay(self_ref: &Rc<RefCell<Self>>, terminal_overlay: &Overlay) {
+        let (drop_overlay, sidebar_drag, panel_drag) = {
+            let mgr = self_ref.borrow();
+            (
+                mgr.drop_overlay.clone(),
+                mgr.sidebar.dragging_session_id(),
+                mgr.dragging_panel_session_id.clone(),
+            )
+        };
+
+        terminal_overlay.add_overlay(drop_overlay.widget());
+
+        let drop_target = gtk4::DropTarget::new(glib::GString::static_type(), gdk::DragAction::MOVE);
+        drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+        let sidebar_drag_accept = sidebar_drag.clone();
+        let panel_drag_accept = panel_drag.clone();
+        drop_target.connect_accept(move |_target, _drop| {
+            !sidebar_drag_accept.borrow().is_empty() || !panel_drag_accept.borrow().is_empty()
+        });
+
+        let mgr_motion = Rc::downgrade(self_ref);
+        let overlay_motion = terminal_overlay.clone();
+        let drop_overlay_motion = drop_overlay.clone();
+        let sidebar_drag_motion = sidebar_drag.clone();
+        let panel_drag_motion = panel_drag.clone();
+        drop_target.connect_motion(move |_target, x, y| {
+            let dragged_sid = {
+                let panel = panel_drag_motion.borrow();
+                if !panel.is_empty() {
+                    panel.clone()
+                } else {
+                    sidebar_drag_motion.borrow().clone()
+                }
+            };
+
+            if dragged_sid.is_empty() {
+                drop_overlay_motion.clear();
+                return gdk::DragAction::empty();
+            }
+
+            let Some(mgr) = mgr_motion.upgrade() else {
+                drop_overlay_motion.clear();
+                return gdk::DragAction::empty();
+            };
+            let Ok(m) = mgr.try_borrow() else {
+                return gdk::DragAction::MOVE;
+            };
+
+            let Some((target_slot_id, slot_rect)) = m.resolve_drop_target(&overlay_motion, x, y) else {
+                drop_overlay_motion.clear();
+                return gdk::DragAction::empty();
+            };
+
+            let (rx, ry, rw, rh) = slot_rect;
+            let zone = compute_drop_zone(x - rx, y - ry, rw, rh);
+
+            if !m.split_layout.can_drop_session_on_slot(&dragged_sid, &target_slot_id, zone) {
+                drop_overlay_motion.clear();
+                return gdk::DragAction::empty();
+            }
+
+            let scheme = crate::theme::get_scheme(&m.config.borrow().color_scheme);
+            let is_existing_visible = m.split_layout.contains_session(&dragged_sid);
+
+            let color_hex = if let Some(idx) = m.split_layout.session_color(&dragged_sid) {
+                scheme.tab_colors[idx % crate::theme::TAB_COLOR_COUNT]
+            } else if zone == DropZone::Center {
+                m.split_layout
+                    .slot_color(&target_slot_id)
+                    .map(|idx| scheme.tab_colors[idx % crate::theme::TAB_COLOR_COUNT])
+                    .unwrap_or(scheme.accent)
+            } else {
+                scheme.tab_colors[m.split_layout.next_free_color() % crate::theme::TAB_COLOR_COUNT]
+            };
+
+            drop_overlay_motion.set_preview(Some(DropPreview {
+                slot_rect,
+                zone,
+                label: zone.label(is_existing_visible),
+                accent_rgb: parse_hex_rgb(color_hex),
+                pill_bg_rgb: parse_hex_rgb(scheme.sidebar_bg),
+                pill_fg_rgb: parse_hex_rgb(scheme.text_primary),
+            }));
+
+            gdk::DragAction::MOVE
+        });
+
+        let drop_overlay_leave = drop_overlay.clone();
+        drop_target.connect_leave(move |_target| {
+            drop_overlay_leave.clear();
+        });
+
+        let mgr_drop = Rc::downgrade(self_ref);
+        let overlay_drop = terminal_overlay.clone();
+        let drop_overlay_drop = drop_overlay;
+        drop_target.connect_drop(move |_target, value, x, y| {
+            drop_overlay_drop.clear();
+
+            let Ok(raw) = value.get::<glib::GString>() else {
+                return false;
+            };
+            let dragged_sid = raw
+                .as_str()
+                .strip_prefix(PANEL_DRAG_PREFIX)
+                .unwrap_or(raw.as_str())
+                .to_string();
+
+            if dragged_sid.is_empty() {
+                return false;
+            }
+
+            let Some(mgr) = mgr_drop.upgrade() else {
+                return false;
+            };
+
+            let (target_slot_id, zone) = {
+                let Ok(m) = mgr.try_borrow() else { return false };
+                let Some((slot_id, (rx, ry, rw, rh))) = m.resolve_drop_target(&overlay_drop, x, y) else {
+                    return false;
+                };
+                let zone = compute_drop_zone(x - rx, y - ry, rw, rh);
+                if !m.split_layout.can_drop_session_on_slot(&dragged_sid, &slot_id, zone) {
+                    return false;
+                }
+                (slot_id, zone)
+            };
+
+            // Defer layout rebuild to idle so GTK4 finishes the drag sequence cleanly
+            // before any dragged `.session-slot-header` is unparented.
+            let mgr_idle = mgr_drop.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(mgr) = mgr_idle.upgrade()
+                    && let Ok(mut m) = mgr.try_borrow_mut()
+                {
+                    m.handle_slot_drop(&dragged_sid, &target_slot_id, zone);
+                }
+            });
+
+            true
+        });
+
+        terminal_overlay.add_controller(drop_target);
+    }
+
+    fn resolve_drop_target(
+        &self,
+        terminal_overlay: &Overlay,
+        x: f64,
+        y: f64,
+    ) -> Option<(String, (f64, f64, f64, f64))> {
+        if self.split_layout.is_split() {
+            let mut nearest: Option<(f64, String, (f64, f64, f64, f64))> = None;
+
+            for (slot_id, slot_box) in self.slot_containers.values() {
+                let Some(rect) = slot_box.compute_bounds(terminal_overlay) else {
+                    continue;
+                };
+                let rx = rect.x() as f64;
+                let ry = rect.y() as f64;
+                let rw = rect.width() as f64;
+                let rh = rect.height() as f64;
+
+                if x >= rx && x <= rx + rw && y >= ry && y <= ry + rh {
+                    return Some((slot_id.clone(), (rx, ry, rw, rh)));
+                }
+
+                // Fallback to nearest slot when hovering over a 1-4px Paned separator
+                let cx = x.clamp(rx, rx + rw);
+                let cy = y.clamp(ry, ry + rh);
+                let dist_sq = (x - cx).powi(2) + (y - cy).powi(2);
+                if nearest.as_ref().is_none_or(|(best, _, _)| dist_sq < *best) {
+                    nearest = Some((dist_sq, slot_id.clone(), (rx, ry, rw, rh)));
+                }
+            }
+
+            nearest.map(|(_, id, rect)| (id, rect))
+        } else {
+            let root_slot = self.split_layout.root_slot_id()?;
+            let w = terminal_overlay.width() as f64;
+            let h = terminal_overlay.height() as f64;
+            Some((root_slot.to_string(), (0.0, 0.0, w, h)))
+        }
+    }
+
+    fn handle_slot_drop(&mut self, dragged_session_id: &str, target_slot_id: &str, zone: DropZone) {
+        if self.find_session(dragged_session_id).is_none() {
+            return;
+        }
+
+        self.spawn_restored_panes(dragged_session_id);
+
+        if self
+            .split_layout
+            .drop_session_on_slot(dragged_session_id, target_slot_id, zone)
+            == DropOutcome::Rebuilt
+        {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
     }
 
     pub fn set_on_empty<F: Fn() + 'static>(&mut self, f: F) {
@@ -475,15 +704,10 @@ impl SessionManager {
     /// Register a fully-built session + split view into the UI and internal collections.
     fn register_session(
         &mut self,
-        mut session: Session,
+        session: Session,
         split_view: SplitView,
         active_hint: Option<&str>,
     ) -> String {
-        let color_index = self.next_color_index.get() % crate::theme::TAB_COLOR_COUNT;
-        self.next_color_index
-            .set(self.next_color_index.get().wrapping_add(1));
-        session.color_index = color_index;
-
         let id = session.id.clone();
         let widget = split_view.build_widget();
 
@@ -993,11 +1217,13 @@ impl SessionManager {
 
     /// Detach all widgets from the multi-session split page without dropping live terminals.
     fn clear_split_page(&mut self) {
+        self.slot_header_popover.popdown();
+
         if let Some(old_page) = self.stack.child_by_name(MULTI_SPLIT_PAGE) {
             self.stack.grab_focus();
             SplitView::clear_paned_children(&old_page);
 
-            for (_sid, slot_box) in self.slot_containers.drain() {
+            for (_sid, (_slot_id, slot_box)) in self.slot_containers.drain() {
                 while let Some(child) = slot_box.first_child() {
                     SplitView::clear_paned_children(&child);
                     slot_box.remove(&child);
@@ -1023,20 +1249,21 @@ impl SessionManager {
                 body.set_hexpand(true);
                 body.set_vexpand(true);
 
-                let color_index = self
-                    .find_session(session_id)
-                    .map(|s| s.color_index)
-                    .unwrap_or(0);
-
                 let slot_box = gtk4::Box::new(Orientation::Vertical, 0);
                 slot_box.add_css_class("session-slot");
-                slot_box.add_css_class(&crate::theme::tab_color_class(color_index));
+                if let Some(color_index) = self.split_layout.slot_color(slot_id) {
+                    slot_box.add_css_class(&crate::theme::tab_color_class(color_index));
+                }
                 if focused_slot == Some(slot_id.as_str()) {
                     slot_box.add_css_class("session-slot--focused");
                 }
 
                 let header = gtk4::Box::new(Orientation::Horizontal, 6);
                 header.add_css_class("session-slot-header");
+                header.set_cursor_from_name(Some("grab"));
+
+                let grip_label = Label::new(Some("\u{22ee}\u{22ee}"));
+                grip_label.add_css_class("session-slot-grip");
 
                 let title_text = self
                     .sidebar
@@ -1065,9 +1292,136 @@ impl SessionManager {
                 });
                 header.add_controller(header_click);
 
+                // Dragging the header moves or swaps this split panel
+                let drag_source = gtk4::DragSource::new();
+                drag_source.set_actions(gdk::DragAction::MOVE);
+                let grab_offset = Rc::new(Cell::new((0, 0)));
+
+                let sid_prepare = session_id.clone();
+                let dragging_panel_prepare = self.dragging_panel_session_id.clone();
+                let grab_prepare = grab_offset.clone();
+                drag_source.connect_prepare(move |_source, x, y| {
+                    grab_prepare.set((x as i32, y as i32));
+                    *dragging_panel_prepare.borrow_mut() = sid_prepare.clone();
+                    let payload = format!("{PANEL_DRAG_PREFIX}{sid_prepare}");
+                    Some(gdk::ContentProvider::for_value(&payload.to_value()))
+                });
+
+                let header_begin = header.clone();
+                let slot_box_begin = slot_box.clone();
+                let grab_begin = grab_offset.clone();
+                drag_source.connect_drag_begin(move |source, _drag| {
+                    let paintable = gtk4::WidgetPaintable::new(Some(&header_begin));
+                    let (gx, gy) = grab_begin.get();
+                    source.set_icon(Some(&paintable), gx, gy);
+                    slot_box_begin.add_css_class("dragging");
+                });
+
+                let slot_box_end = slot_box.clone();
+                let dragging_panel_end = self.dragging_panel_session_id.clone();
+                let drop_overlay_end = self.drop_overlay.clone();
+                drag_source.connect_drag_end(move |_source, _drag, _delete_data| {
+                    slot_box_end.remove_css_class("dragging");
+                    dragging_panel_end.borrow_mut().clear();
+                    drop_overlay_end.clear();
+                });
+
+                header.add_controller(drag_source);
+
+                // Right-click context menu on header for rotating split and layout presets
+                let popover_menu = self.slot_header_popover.clone();
+                let stack_for_menu = self.stack.clone();
+                let header_for_menu = header.clone();
+                let slot_id_menu = slot_id.clone();
+                let header_rclick = GestureClick::new();
+                header_rclick.set_button(3);
+                header_rclick.connect_pressed(move |gesture, _, _, _| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                });
+                header_rclick.connect_released(move |gesture, _, x, y| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+
+                    let menu = gio::Menu::new();
+
+                    let rotate_section = gio::Menu::new();
+                    rotate_section.append(
+                        Some("Rotate Split (H \u{2194} V)"),
+                        Some(&format!("win.split-rotate-slot('{slot_id_menu}')")),
+                    );
+                    menu.append_section(None, &rotate_section);
+
+                    let preset_section = gio::Menu::new();
+                    preset_section.append(
+                        Some("Side by Side"),
+                        Some("win.split-preset('side-by-side')"),
+                    );
+                    preset_section.append(
+                        Some("Stacked"),
+                        Some("win.split-preset('stacked')"),
+                    );
+                    preset_section.append(
+                        Some("Grid"),
+                        Some("win.split-preset('grid')"),
+                    );
+                    preset_section.append(
+                        Some("Main + Stack"),
+                        Some("win.split-preset('main-stack')"),
+                    );
+                    menu.append_section(Some("Layout Presets"), &preset_section);
+
+                    let close_section = gio::Menu::new();
+                    close_section.append(
+                        Some("Close Split Pane"),
+                        Some(&format!("win.split-close-slot('{slot_id_menu}')")),
+                    );
+                    menu.append_section(None, &close_section);
+
+                    popover_menu.set_menu_model(Some(&menu));
+                    if let Some(pt) = header_for_menu.compute_point(
+                        &stack_for_menu,
+                        &gtk4::graphene::Point::new(x as f32, y as f32),
+                    ) {
+                        popover_menu.set_pointing_to(Some(&gdk::Rectangle::new(
+                            pt.x() as i32,
+                            pt.y() as i32,
+                            1,
+                            1,
+                        )));
+                        popover_menu.popup();
+                    }
+                });
+                header.add_controller(header_rclick);
+
+                // Discreet rotate split orientation button (H <-> V)
+                let rotate_btn = Button::with_label("\u{21c4}");
+                rotate_btn.add_css_class("session-slot-action-btn");
+                rotate_btn.set_tooltip_text(Some("Rotate split orientation (Ctrl+Shift+L)"));
+                rotate_btn.set_cursor_from_name(Some("pointer"));
+
+                let mgr_rotate = self.self_weak.clone();
+                let slot_id_rotate = slot_id.clone();
+                let rotate_click = GestureClick::new();
+                rotate_click.set_button(1);
+                rotate_click.connect_pressed(move |gesture, _, _, _| {
+                    gesture.set_state(gtk4::EventSequenceState::Claimed);
+                });
+                rotate_click.connect_released(move |_, _, _, _| {
+                    let mgr = mgr_rotate.clone();
+                    let slot = slot_id_rotate.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(mgr) = mgr.upgrade()
+                            && let Ok(mut m) = mgr.try_borrow_mut()
+                        {
+                            m.toggle_split_orientation_for_slot(&slot);
+                        }
+                    });
+                });
+                rotate_btn.add_controller(rotate_click);
+
                 let close_btn = Button::with_label("\u{00d7}");
                 close_btn.add_css_class("session-slot-close-btn");
                 close_btn.set_tooltip_text(Some("Close split view (keeps session open)"));
+                close_btn.set_cursor_from_name(Some("pointer"));
 
                 // Defer teardown to idle so the button's own click sequence finishes first
                 let mgr_close = self.self_weak.clone();
@@ -1090,13 +1444,16 @@ impl SessionManager {
                 });
                 close_btn.add_controller(close_click);
 
+                header.append(&grip_label);
                 header.append(&title_label);
+                header.append(&rotate_btn);
                 header.append(&close_btn);
 
                 slot_box.append(&header);
                 slot_box.append(&body);
 
-                self.slot_containers.insert(session_id.clone(), slot_box.clone());
+                self.slot_containers
+                    .insert(session_id.clone(), (slot_id.clone(), slot_box.clone()));
                 self.slot_title_labels
                     .borrow_mut()
                     .insert(session_id.clone(), title_label);
@@ -1154,7 +1511,8 @@ impl SessionManager {
                 self.stack.set_visible_child_name(MULTI_SPLIT_PAGE);
             }
 
-            self.sidebar.set_split_visible(&visible_ids);
+            let visible_colors = self.split_layout.visible_session_colors();
+            self.sidebar.set_split_visible(&visible_colors);
 
             if let Some(ref sid) = focused_sid {
                 self.sidebar.set_active(sid);
@@ -1171,7 +1529,7 @@ impl SessionManager {
             }
         } else {
             self.clear_split_page();
-            self.sidebar.set_split_visible(&[]);
+            self.sidebar.set_split_visible(&HashMap::new());
 
             if let Some(ref sid) = focused_sid {
                 self.spawn_restored_panes(sid);
@@ -1202,7 +1560,7 @@ impl SessionManager {
         self.split_layout.focus_session(session_id);
         self.active_id = Some(session_id.to_string());
 
-        for (sid, slot_box) in &self.slot_containers {
+        for (sid, (_slot_id, slot_box)) in &self.slot_containers {
             if sid == session_id {
                 slot_box.add_css_class("session-slot--focused");
             } else {
@@ -1277,6 +1635,38 @@ impl SessionManager {
     /// Close the currently focused split slot without terminating its underlying session.
     pub fn close_focused_split_slot(&mut self) {
         if self.split_layout.close_focused_slot().is_some() {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
+    }
+
+    /// Rotate the orientation (`Horizontal <-> Vertical`) of the split containing `slot_id`.
+    pub fn toggle_split_orientation_for_slot(&mut self, slot_id: &str) {
+        if self.split_layout.toggle_split_orientation_for_slot(slot_id) {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
+    }
+
+    /// Rotate the orientation (`Horizontal <-> Vertical`) of the split containing the focused slot.
+    pub fn toggle_focused_split_orientation(&mut self) {
+        if self.split_layout.toggle_focused_split_orientation() {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
+    }
+
+    /// Reorganize currently visible split sessions into a quick layout preset.
+    pub fn apply_layout_preset(&mut self, preset: LayoutPreset) {
+        if self.split_layout.apply_layout_preset(preset) {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+        }
+    }
+
+    /// Cycle through quick layout presets for the currently visible split sessions.
+    pub fn cycle_layout_preset(&mut self) {
+        if self.split_layout.cycle_layout_preset().is_some() {
             self.sync_viewport(true);
             self.notify_state_changed();
         }

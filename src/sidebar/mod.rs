@@ -48,6 +48,8 @@ pub struct Sidebar {
     // Callback when a tab is moved/reordered via drag-and-drop
     #[allow(clippy::type_complexity)]
     on_tab_moved: Rc<RefCell<Option<Box<dyn Fn(String, String, i32)>>>>, // (session_id, group_id, position)
+    #[allow(clippy::type_complexity)]
+    on_tab_drag_end: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 
     // Sidebar collapse state
     header_row: GtkBox,
@@ -236,6 +238,7 @@ impl Sidebar {
             dragging_group_id: Rc::new(RefCell::new(String::new())),
             groups_header,
             on_tab_moved,
+            on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
             collapsed: collapsed.clone(),
             collapsed_bar,
@@ -259,6 +262,16 @@ impl Sidebar {
 
     pub fn set_on_tab_moved<F: Fn(String, String, i32) + 'static>(&self, f: F) {
         *self.on_tab_moved.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn set_on_tab_drag_end<F: Fn() + 'static>(&self, f: F) {
+        *self.on_tab_drag_end.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Shared handle to the session ID currently being dragged from the sidebar
+    /// (empty when no sidebar tab drag is in progress).
+    pub fn dragging_session_id(&self) -> Rc<RefCell<String>> {
+        self.dragging_id.clone()
     }
 
     pub fn set_on_collapse_changed<F: Fn(bool) + 'static>(&self, f: F) {
@@ -831,11 +844,14 @@ impl Sidebar {
 
     pub fn add_tab(&self, session: &Session, after: Option<&str>) {
         let tab_row = TabRow::new(&session.id, &session.title);
-        tab_row.set_color_index(session.color_index);
         let default_list_end = self.default_list.clone();
         let group_widgets_end = self.group_widgets.clone();
+        let on_tab_drag_end = self.on_tab_drag_end.clone();
         let on_drag_end: Rc<dyn Fn()> = Rc::new(move || {
             clear_drop_highlights(&default_list_end, &group_widgets_end);
+            if let Some(ref callback) = *on_tab_drag_end.borrow() {
+                callback();
+            }
         });
         tab_row.setup_drag_source(self.dragging_id.clone(), on_drag_end);
         self.setup_row_drop_target(&tab_row);
@@ -974,12 +990,18 @@ impl Sidebar {
         self.rows.borrow().get(session_id).map(|(row, _)| row.current_title())
     }
 
-    /// Highlight tabs that are currently displayed in a multi-session split view.
-    pub fn set_split_visible(&self, visible_session_ids: &[String]) {
+    /// Highlight tabs currently displayed in a multi-session split view with their
+    /// dynamically assigned split palette colors, clearing colors from all other tabs.
+    pub fn set_split_visible(&self, visible_colors: &HashMap<String, usize>) {
         let rows = self.rows.borrow();
         for (id, (row, _)) in rows.iter() {
-            let is_visible = visible_session_ids.iter().any(|vid| vid == id);
-            row.set_split_visible(is_visible);
+            if let Some(&color_index) = visible_colors.get(id) {
+                row.set_split_visible(true);
+                row.set_color_index(Some(color_index));
+            } else {
+                row.set_split_visible(false);
+                row.set_color_index(None);
+            }
         }
     }
     pub fn update_subtitle(&self, session_id: &str, text: &str) {
@@ -1074,7 +1096,7 @@ impl Sidebar {
         }
     }
 
-    pub fn wire_tab_click<F: Fn(String, bool) + Clone + 'static>(&self, session_id: &str, f: F) {
+    pub fn wire_tab_click<F: Fn(String, bool, bool) + Clone + 'static>(&self, session_id: &str, f: F) {
         if let Some((row, _)) = self.rows.borrow().get(session_id) {
             let id = session_id.to_string();
             let gesture = gtk4::GestureClick::new();
@@ -1082,11 +1104,11 @@ impl Sidebar {
             let f = f.clone();
             gesture.connect_released(move |gesture, n_press, _, _| {
                 if n_press == 1 {
-                    let ctrl = gesture
-                        .current_event_state()
-                        .contains(gdk::ModifierType::CONTROL_MASK);
+                    let state = gesture.current_event_state();
+                    let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+                    let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
                     gesture.set_state(gtk4::EventSequenceState::Claimed);
-                    f(id.clone(), ctrl);
+                    f(id.clone(), ctrl, shift);
                 }
             });
             row.widget().add_controller(gesture);

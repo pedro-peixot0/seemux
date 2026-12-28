@@ -70,9 +70,12 @@ impl DropdownWindow {
         stack.set_vexpand(true);
         stack.set_transition_type(StackTransitionType::None);
 
+        let terminal_overlay = Overlay::new();
+        terminal_overlay.set_child(Some(&stack));
+
         let paned = Paned::new(Orientation::Horizontal);
         paned.set_start_child(Some(&sidebar.container));
-        paned.set_end_child(Some(&stack));
+        paned.set_end_child(Some(&terminal_overlay));
         paned.set_position(cfg.sidebar_width);
         paned.set_wide_handle(true);
         paned.set_shrink_start_child(false);
@@ -89,6 +92,7 @@ impl DropdownWindow {
             config.clone(),
             notification_store.clone(),
         );
+        SessionManager::attach_drop_overlay(&manager, &terminal_overlay);
         state.register_manager(&manager);
 
         // Border wrapper with overlay for centered dialogs
