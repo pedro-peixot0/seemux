@@ -157,6 +157,7 @@ In addition to traditional splits inside a single tab (`Ctrl+Shift+H` / `Ctrl+Sh
 - Navigate between split panes with **`Alt+h` / `Alt+j` / `Alt+k` / `Alt+l`**.
 - Close the focused multi-session slot with **`Ctrl+Shift+X`** (the underlying session stays alive in the sidebar).
 - **Dynamic split-only colors**: the 8-color palette activates exclusively while in split view, always picking an unused color (zero collisions up to 8 visible panes) and releasing colors as soon as a tab leaves the split.
+- **Persistent split layout**: the full split tree, divider proportions, slot colors, and focused pane are saved to `sessions.json` and restored on launch.
 
 ### Tab Groups & Git Worktrees
 
@@ -324,6 +325,7 @@ check_for_updates = true           # Check GitHub Releases silently on startup
 
 # AI agents & Git worktrees
 claude_aliases = ["claude"]        # Binary aliases recognized as Claude Code
+auto_trust_resumed_claude_dirs = true # Ensure resumed Claude dirs have hasTrustDialogAccepted in ~/.claude.json
 agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams
 # worktree_base_dir = "~/.local/share/seemux/worktrees"
 

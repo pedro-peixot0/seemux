@@ -78,6 +78,10 @@ pub struct Config {
     pub zoom: f64,
     #[serde(default = "default_check_for_updates")]
     pub check_for_updates: bool,
+    /// Automatically mark restored Claude Code session directories as trusted in
+    /// `~/.claude.json` (`hasTrustDialogAccepted: true`) before injecting resume commands.
+    #[serde(default = "default_auto_trust_resumed_claude_dirs")]
+    pub auto_trust_resumed_claude_dirs: bool,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -92,6 +96,7 @@ fn default_agent_commands() -> BTreeMap<String, String> {
 }
 fn default_zoom() -> f64 { DEFAULT_ZOOM }
 fn default_check_for_updates() -> bool { true }
+fn default_auto_trust_resumed_claude_dirs() -> bool { true }
 
 impl Default for Config {
     fn default() -> Self {
@@ -115,6 +120,7 @@ impl Default for Config {
             worktree_base_dir: None,
             zoom: default_zoom(),
             check_for_updates: default_check_for_updates(),
+            auto_trust_resumed_claude_dirs: default_auto_trust_resumed_claude_dirs(),
         }
     }
 }
@@ -232,6 +238,32 @@ pub struct SavedGroup {
     pub worktree_mode: bool,
 }
 
+/// Serializable node of the multi-session split screen layout.
+/// Sessions are referenced by their index in `SessionState::sessions`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum SavedViewportNode {
+    Slot {
+        session_index: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_index: Option<usize>,
+    },
+    Split {
+        orientation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ratio: Option<f64>,
+        first: Box<SavedViewportNode>,
+        second: Box<SavedViewportNode>,
+    },
+}
+
+/// Persisted multi-session split layout (root tree + focused session index).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedViewportLayout {
+    pub root: SavedViewportNode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_session_index: Option<usize>,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SessionState {
     pub sessions: Vec<SavedSession>,
@@ -239,6 +271,8 @@ pub struct SessionState {
     pub groups: Vec<SavedGroup>,
     #[serde(default)]
     pub active_session_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport_layout: Option<SavedViewportLayout>,
 }
 
 impl SessionState {
@@ -332,6 +366,7 @@ mod tests {
             worktree_base_dir: None,
             zoom: 1.3,
             check_for_updates: false,
+            auto_trust_resumed_claude_dirs: false,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -351,6 +386,7 @@ mod tests {
         );
         assert_eq!(parsed.zoom, 1.3);
         assert!(!parsed.check_for_updates);
+        assert!(!parsed.auto_trust_resumed_claude_dirs);
     }
 
     #[test]
@@ -373,6 +409,7 @@ mod tests {
         );
         assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
         assert!(parsed.check_for_updates); // default
+        assert!(parsed.auto_trust_resumed_claude_dirs); // default
     }
 
     #[test]
@@ -445,6 +482,7 @@ mod tests {
                 },
             ],
             active_session_index: Some(1),
+            viewport_layout: None,
         };
 
         let json = serde_json::to_string(&state).unwrap();
@@ -614,6 +652,7 @@ mod tests {
             }],
             groups: vec![],
             active_session_index: Some(0),
+            viewport_layout: None,
         };
 
         let json = serde_json::to_string(&state).unwrap();
@@ -666,5 +705,46 @@ mod tests {
 
         let serialized = serde_json::to_string(&parsed).unwrap();
         assert!(!serialized.contains("custom_title"));
+        assert!(!serialized.contains("viewport_layout"));
+    }
+
+    #[test]
+    fn saved_viewport_layout_roundtrip_and_backward_compat() {
+        let legacy_json = r#"{"sessions":[],"groups":[]}"#;
+        let legacy: SessionState = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.viewport_layout, None);
+
+        let state = SessionState {
+            sessions: vec![],
+            groups: vec![],
+            active_session_index: Some(2),
+            viewport_layout: Some(SavedViewportLayout {
+                root: SavedViewportNode::Split {
+                    orientation: "horizontal".to_string(),
+                    ratio: Some(0.45),
+                    first: Box::new(SavedViewportNode::Split {
+                        orientation: "vertical".to_string(),
+                        ratio: Some(0.6),
+                        first: Box::new(SavedViewportNode::Slot {
+                            session_index: 0,
+                            color_index: Some(0),
+                        }),
+                        second: Box::new(SavedViewportNode::Slot {
+                            session_index: 2,
+                            color_index: Some(2),
+                        }),
+                    }),
+                    second: Box::new(SavedViewportNode::Slot {
+                        session_index: 1,
+                        color_index: Some(1),
+                    }),
+                },
+                focused_session_index: Some(2),
+            }),
+        };
+
+        let json = serde_json::to_string(&state).unwrap();
+        let restored: SessionState = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.viewport_layout, state.viewport_layout);
     }
 }

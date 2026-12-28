@@ -726,6 +726,7 @@ fn restore_sessions(
         let first_id = manager.borrow_mut().create_session(None, None);
         wire_tab_lifecycle(sidebar, manager, notification_store, &first_id);
     } else {
+        let mut restored_ids = Vec::with_capacity(saved_state.sessions.len());
         for saved in &saved_state.sessions {
             let group = if saved.group_id.is_empty() { crate::session::DEFAULT_GROUP } else { &saved.group_id };
             let id = manager.borrow_mut().restore_session_with_splits(
@@ -744,9 +745,17 @@ fn restore_sessions(
                 manager.borrow_mut().set_session_worktree(&id, Some(wt.clone()));
             }
             wire_tab_lifecycle(sidebar, manager, notification_store, &id);
+            restored_ids.push(id);
         }
 
-        if let Some(idx) = saved_state.active_session_index {
+        let restored_split = saved_state
+            .viewport_layout
+            .as_ref()
+            .is_some_and(|layout| manager.borrow_mut().restore_viewport_layout(layout, &restored_ids));
+
+        if !restored_split
+            && let Some(idx) = saved_state.active_session_index
+        {
             manager.borrow_mut().switch_to_index(idx);
         }
     }
@@ -1012,7 +1021,24 @@ fn schedule_agent_resumes(
     let suffix = if auto_execute { "\n" } else { "" };
 
     glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
-        let agent_commands = mgr.borrow().config_agent_commands();
+        let (agent_commands, auto_trust, claude_cwds) = {
+            let m = mgr.borrow();
+            let auto_trust = m.auto_trust_resumed_claude_dirs();
+            let claude_cwds: Vec<String> = if auto_trust {
+                pending
+                    .iter()
+                    .filter(|item| item.agent_provider.as_deref().unwrap_or("claude") == "claude")
+                    .filter_map(|item| m.session_cwd(&item.session_id))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (m.config_agent_commands(), auto_trust, claude_cwds)
+        };
+
+        if auto_trust && !claude_cwds.is_empty() {
+            crate::session::agent_detect::ensure_claude_dirs_trusted(&claude_cwds);
+        }
 
         for item in &pending {
             if let Some(term) = mgr.borrow().session_terminal(&item.session_id) {

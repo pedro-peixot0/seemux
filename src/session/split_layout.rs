@@ -1,7 +1,25 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use crate::config::{SavedViewportLayout, SavedViewportNode};
 use crate::terminal::Direction;
 use crate::theme::TAB_COLOR_COUNT;
+
+const MIN_RATIO_MILLI: u16 = 50;
+const MAX_RATIO_MILLI: u16 = 950;
+
+/// Convert a normalized divider ratio in `(0.0, 1.0)` into clamped thousandths (`50..=950`).
+pub fn ratio_to_milli(ratio: f64) -> Option<u16> {
+    if !ratio.is_finite() || ratio <= 0.0 || ratio >= 1.0 {
+        return None;
+    }
+    let milli = (ratio * 1000.0).round() as i64;
+    Some(milli.clamp(i64::from(MIN_RATIO_MILLI), i64::from(MAX_RATIO_MILLI)) as u16)
+}
+
+/// Convert stored thousandths back to a normalized floating-point ratio (`0.05..=0.95`).
+pub fn milli_to_ratio(milli: u16) -> f64 {
+    f64::from(milli.clamp(MIN_RATIO_MILLI, MAX_RATIO_MILLI)) / 1000.0
+}
 
 /// Orientation for splitting the multi-session viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +154,8 @@ pub enum ViewportNode {
     },
     Split {
         orientation: SplitOrientation,
+        /// Optional saved divider position as thousandths of total size (`50..=950`).
+        ratio_milli: Option<u16>,
         first: Box<ViewportNode>,
         second: Box<ViewportNode>,
     },
@@ -272,6 +292,7 @@ impl ViewportNode {
                 };
                 *self = Self::Split {
                     orientation,
+                    ratio_milli: None,
                     first: Box::new(first),
                     second: Box::new(second),
                 };
@@ -351,7 +372,7 @@ impl ViewportNode {
     }
 
     fn toggle_parent_orientation(&mut self, target_slot: &str) -> bool {
-        let Self::Split { orientation, first, second } = self else {
+        let Self::Split { orientation, ratio_milli, first, second } = self else {
             return false;
         };
 
@@ -361,6 +382,7 @@ impl ViewportNode {
 
         if is_direct_child {
             *orientation = orientation.toggle();
+            *ratio_milli = None;
             return true;
         }
 
@@ -390,7 +412,7 @@ impl ViewportNode {
         matching_orient: SplitOrientation,
         toward_second: bool,
     ) -> Option<String> {
-        let Self::Split { orientation, first, second } = self else {
+        let Self::Split { orientation, first, second, .. } = self else {
             return None;
         };
 
@@ -423,6 +445,7 @@ impl ViewportNode {
                 let second = Self::build_balanced(&slots[mid..], orientation)?;
                 Some(Self::Split {
                     orientation,
+                    ratio_milli: None,
                     first: Box::new(first),
                     second: Box::new(second),
                 })
@@ -444,6 +467,7 @@ impl ViewportNode {
                 let second = Self::build_balanced_nodes(right, orientation)?;
                 Some(Self::Split {
                     orientation,
+                    ratio_milli: None,
                     first: Box::new(first),
                     second: Box::new(second),
                 })
@@ -467,6 +491,7 @@ impl ViewportNode {
                 let stack = Self::build_balanced(&slots[1..], SplitOrientation::Vertical)?;
                 Some(Self::Split {
                     orientation: SplitOrientation::Horizontal,
+                    ratio_milli: None,
                     first: Box::new(main),
                     second: Box::new(stack),
                 })
@@ -493,6 +518,63 @@ impl ViewportNode {
                     Self::build_balanced_nodes(rows, SplitOrientation::Vertical)
                 }
             },
+        }
+    }
+
+    fn apply_ratios(&mut self, live_ratios: &HashMap<Vec<bool>, u16>, path: &mut Vec<bool>) {
+        if let Self::Split { ratio_milli, first, second, .. } = self {
+            if let Some(&milli) = live_ratios.get(path) {
+                *ratio_milli = Some(milli.clamp(MIN_RATIO_MILLI, MAX_RATIO_MILLI));
+            }
+            path.push(false);
+            first.apply_ratios(live_ratios, path);
+            path.pop();
+            path.push(true);
+            second.apply_ratios(live_ratios, path);
+            path.pop();
+        }
+    }
+
+    fn to_saved(
+        &self,
+        session_indices: &HashMap<&str, usize>,
+        slot_colors: &HashMap<String, usize>,
+        live_ratios: &HashMap<Vec<bool>, u16>,
+        path: &mut Vec<bool>,
+    ) -> Option<SavedViewportNode> {
+        match self {
+            Self::Slot { slot_id, session_id } => {
+                let &session_index = session_indices.get(session_id.as_str())?;
+                Some(SavedViewportNode::Slot {
+                    session_index,
+                    color_index: slot_colors.get(slot_id).copied(),
+                })
+            }
+            Self::Split { orientation, ratio_milli, first, second } => {
+                let effective_milli = live_ratios.get(path).copied().or(*ratio_milli);
+
+                path.push(false);
+                let saved_first = first.to_saved(session_indices, slot_colors, live_ratios, path);
+                path.pop();
+
+                path.push(true);
+                let saved_second = second.to_saved(session_indices, slot_colors, live_ratios, path);
+                path.pop();
+
+                match (saved_first, saved_second) {
+                    (Some(f), Some(s)) => Some(SavedViewportNode::Split {
+                        orientation: match orientation {
+                            SplitOrientation::Horizontal => "horizontal".to_string(),
+                            SplitOrientation::Vertical => "vertical".to_string(),
+                        },
+                        ratio: effective_milli.map(milli_to_ratio),
+                        first: Box::new(f),
+                        second: Box::new(s),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
         }
     }
 }
@@ -1024,6 +1106,148 @@ impl SessionSplitLayout {
         self.focused_slot_id = Some(target_slot);
         Some(target_session)
     }
+
+    /// Store live GTK `Paned` divider ratios on the matching `Split` nodes so they
+    /// survive widget rebuilds (e.g. replacing a tab in a slot) and serialization.
+    pub fn update_ratios(&mut self, live_ratios: &HashMap<Vec<bool>, u16>) {
+        if let Some(ref mut root) = self.root {
+            let mut path = Vec::new();
+            root.apply_ratios(live_ratios, &mut path);
+        }
+    }
+
+    /// Serialize the current multi-session split layout for persistence in `sessions.json`.
+    /// Returns `None` when not in split mode (`!is_split()`).
+    pub fn to_saved(
+        &self,
+        session_indices: &HashMap<&str, usize>,
+        live_ratios: &HashMap<Vec<bool>, u16>,
+    ) -> Option<SavedViewportLayout> {
+        if !self.is_split() {
+            return None;
+        }
+
+        let root = self.root.as_ref()?;
+        let mut path = Vec::new();
+        let saved_root = root.to_saved(session_indices, &self.slot_colors, live_ratios, &mut path)?;
+
+        // Only persist if at least 2 valid sessions survived into the saved tree
+        if matches!(saved_root, SavedViewportNode::Slot { .. }) {
+            return None;
+        }
+
+        let focused_session_index = self
+            .focused_session_id()
+            .and_then(|sid| session_indices.get(sid).copied());
+
+        Some(SavedViewportLayout {
+            root: saved_root,
+            focused_session_index,
+        })
+    }
+
+    /// Restore a multi-session split layout from `sessions.json`, mapping saved
+    /// session indices onto newly created runtime `session_ids`.
+    ///
+    /// Invalid or duplicate session indices are safely pruned. Returns `true` if a
+    /// valid split layout (2+ sessions) was restored; `false` leaves state untouched.
+    pub fn restore_from_saved(
+        &mut self,
+        saved: &SavedViewportLayout,
+        session_ids: &[String],
+    ) -> bool {
+        let mut seen_sessions = HashSet::new();
+        let mut restored_colors: HashMap<String, usize> = HashMap::new();
+        let mut used_colors = HashSet::new();
+
+        let Some(restored_root) = self.build_node_from_saved(
+            &saved.root,
+            session_ids,
+            &mut seen_sessions,
+            &mut restored_colors,
+            &mut used_colors,
+        ) else {
+            return false;
+        };
+
+        if restored_root.slot_count() < 2 {
+            return false;
+        }
+
+        let focused_slot = saved
+            .focused_session_index
+            .and_then(|idx| session_ids.get(idx))
+            .and_then(|sid| restored_root.find_slot_for_session(sid))
+            .map(String::from)
+            .unwrap_or_else(|| restored_root.first_slot_id().to_string());
+
+        self.root = Some(restored_root);
+        self.focused_slot_id = Some(focused_slot);
+        self.slot_colors = restored_colors;
+        self.last_preset = None;
+        self.sync_slot_colors();
+        true
+    }
+
+    fn build_node_from_saved(
+        &mut self,
+        node: &SavedViewportNode,
+        session_ids: &[String],
+        seen_sessions: &mut HashSet<usize>,
+        restored_colors: &mut HashMap<String, usize>,
+        used_colors: &mut HashSet<usize>,
+    ) -> Option<ViewportNode> {
+        match node {
+            SavedViewportNode::Slot { session_index, color_index } => {
+                let sid = session_ids.get(*session_index)?;
+                if !seen_sessions.insert(*session_index) {
+                    return None;
+                }
+                let slot_id = self.allocate_slot_id();
+                if let Some(c) = color_index {
+                    let normalized = c % TAB_COLOR_COUNT;
+                    if used_colors.insert(normalized) {
+                        restored_colors.insert(slot_id.clone(), normalized);
+                    }
+                }
+                Some(ViewportNode::Slot {
+                    slot_id,
+                    session_id: sid.clone(),
+                })
+            }
+            SavedViewportNode::Split { orientation, ratio, first, second } => {
+                let first_node = self.build_node_from_saved(
+                    first,
+                    session_ids,
+                    seen_sessions,
+                    restored_colors,
+                    used_colors,
+                );
+                let second_node = self.build_node_from_saved(
+                    second,
+                    session_ids,
+                    seen_sessions,
+                    restored_colors,
+                    used_colors,
+                );
+
+                match (first_node, second_node) {
+                    (Some(f), Some(s)) => Some(ViewportNode::Split {
+                        orientation: if orientation == "horizontal" {
+                            SplitOrientation::Horizontal
+                        } else {
+                            SplitOrientation::Vertical
+                        },
+                        ratio_milli: ratio.and_then(ratio_to_milli),
+                        first: Box::new(f),
+                        second: Box::new(s),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1320,6 +1544,7 @@ mod tests {
                 orientation: SplitOrientation::Vertical,
                 first,
                 second,
+                ..
             }) if matches!(**first, ViewportNode::Split { orientation: SplitOrientation::Horizontal, .. })
                 && matches!(**second, ViewportNode::Split { orientation: SplitOrientation::Horizontal, .. })
         ));
@@ -1333,12 +1558,105 @@ mod tests {
                 orientation: SplitOrientation::Horizontal,
                 first,
                 second,
+                ..
             }) if matches!(**first, ViewportNode::Slot { ref session_id, .. } if session_id == "s1")
                 && matches!(**second, ViewportNode::Split { orientation: SplitOrientation::Vertical, .. })
         ));
 
         // Cycling presets
         assert!(layout.cycle_layout_preset().is_some());
+    }
+
+    #[test]
+    fn save_and_restore_preserves_nested_layout_ratios_colors_and_focus() {
+        // Build: Left column = [X (top) / Z (bottom)], Right column = [Y]
+        let mut original = SessionSplitLayout::new();
+        original.select_session("x");
+        original.split_with_session("y", SplitOrientation::Horizontal);
+        original.focus_session("x");
+        original.split_with_session("z", SplitOrientation::Vertical);
+        // Focused slot is now "z"
+        assert_eq!(original.focused_session_id(), Some("z"));
+
+        let cx = original.session_color("x").unwrap();
+        let cy = original.session_color("y").unwrap();
+        let cz = original.session_color("z").unwrap();
+
+        let indices = HashMap::from([("x", 0usize), ("y", 1), ("z", 2)]);
+        let live_ratios = HashMap::from([
+            (vec![], 400u16),       // outer horizontal split: 40% left / 60% right
+            (vec![false], 650u16),  // inner vertical split on left: 65% X / 35% Z
+        ]);
+
+        let saved = original
+            .to_saved(&indices, &live_ratios)
+            .expect("split layout should serialize");
+        assert_eq!(saved.focused_session_index, Some(2));
+
+        // Restore into a brand-new SessionSplitLayout with fresh runtime UUIDs
+        let mut restored = SessionSplitLayout::new();
+        let new_ids = vec!["new-x".to_string(), "new-y".to_string(), "new-z".to_string()];
+        assert!(restored.restore_from_saved(&saved, &new_ids));
+
+        assert!(restored.is_split());
+        assert_eq!(restored.visible_session_ids(), vec!["new-x", "new-z", "new-y"]);
+        assert_eq!(restored.focused_session_id(), Some("new-z"));
+        assert_eq!(restored.session_color("new-x"), Some(cx));
+        assert_eq!(restored.session_color("new-y"), Some(cy));
+        assert_eq!(restored.session_color("new-z"), Some(cz));
+
+        assert!(matches!(
+            restored.root(),
+            Some(ViewportNode::Split {
+                orientation: SplitOrientation::Horizontal,
+                ratio_milli: Some(400),
+                first,
+                second,
+            }) if matches!(
+                **first,
+                ViewportNode::Split {
+                    orientation: SplitOrientation::Vertical,
+                    ratio_milli: Some(650),
+                    ..
+                }
+            ) && matches!(**second, ViewportNode::Slot { ref session_id, .. } if session_id == "new-y")
+        ));
+    }
+
+    #[test]
+    fn restore_prunes_out_of_bounds_and_duplicate_indices_safely() {
+        let saved = SavedViewportLayout {
+            root: SavedViewportNode::Split {
+                orientation: "horizontal".to_string(),
+                ratio: Some(0.5),
+                first: Box::new(SavedViewportNode::Split {
+                    orientation: "vertical".to_string(),
+                    ratio: Some(0.5),
+                    first: Box::new(SavedViewportNode::Slot { session_index: 0, color_index: Some(0) }),
+                    // Out-of-bounds index should be pruned, promoting index 0
+                    second: Box::new(SavedViewportNode::Slot { session_index: 99, color_index: Some(1) }),
+                }),
+                second: Box::new(SavedViewportNode::Slot { session_index: 1, color_index: Some(0) }),
+            },
+            focused_session_index: Some(99),
+        };
+
+        let mut layout = SessionSplitLayout::new();
+        let ids = vec!["s0".to_string(), "s1".to_string()];
+        assert!(layout.restore_from_saved(&saved, &ids));
+        assert_eq!(layout.visible_session_ids(), vec!["s0", "s1"]);
+        // Invalid focused index falls back to first slot
+        assert_eq!(layout.focused_session_id(), Some("s0"));
+        // Duplicate color_index 0 on s1 gets reassigned a collision-free color
+        assert_ne!(layout.session_color("s0"), layout.session_color("s1"));
+    }
+
+    #[test]
+    fn single_session_layout_is_not_persisted() {
+        let mut layout = SessionSplitLayout::new();
+        layout.select_session("s1");
+        let indices = HashMap::from([("s1", 0usize)]);
+        assert_eq!(layout.to_saved(&indices, &HashMap::new()), None);
     }
 
     #[test]

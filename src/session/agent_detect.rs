@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Metadata about a coding agent detected running inside a terminal pane.
@@ -168,6 +169,215 @@ pub fn format_resume_command(
     parts.push(resume_tail);
 
     Some(parts.join(" "))
+}
+
+/// Resolve the Claude Code config file path:
+/// `$CLAUDE_CONFIG_DIR/.claude.json` if `CLAUDE_CONFIG_DIR` is set and non-empty,
+/// otherwise `$HOME/.claude.json`.
+pub fn claude_config_path() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join(".claude.json"));
+        }
+    }
+    dirs::home_dir().map(|h| h.join(".claude.json"))
+}
+
+fn normalize_dir_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed.trim_end_matches('/');
+    if stripped.is_empty() {
+        return None; // Never auto-trust "/"
+    }
+    Some(stripped.to_string())
+}
+
+fn is_forbidden_trust_dir(path: &str, home_dir: Option<&Path>) -> bool {
+    if path == "/" {
+        return true;
+    }
+    if let Some(home) = home_dir {
+        let home_str = home.to_string_lossy();
+        let home_norm = home_str.trim_end_matches('/');
+        if !home_norm.is_empty() && path == home_norm {
+            return true;
+        }
+        if let Ok(canon_home) = fs::canonicalize(home) {
+            let canon_str = canon_home.to_string_lossy();
+            let canon_norm = canon_str.trim_end_matches('/');
+            if !canon_norm.is_empty() && path == canon_norm {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Collect normalized project path keys (raw + canonical if symlinked) for `cwd`,
+/// rejecting `/` and `$HOME`.
+fn trustable_project_paths(cwd: &str, home_dir: Option<&Path>) -> Vec<String> {
+    let mut keys = Vec::new();
+    let Some(norm) = normalize_dir_key(cwd) else {
+        return keys;
+    };
+    if !is_forbidden_trust_dir(&norm, home_dir) {
+        keys.push(norm.clone());
+    }
+    if let Ok(canon) = fs::canonicalize(&norm)
+        && let Some(canon_norm) = normalize_dir_key(&canon.to_string_lossy())
+        && !is_forbidden_trust_dir(&canon_norm, home_dir)
+        && !keys.contains(&canon_norm)
+    {
+        keys.push(canon_norm);
+    }
+    keys
+}
+
+/// Merge `projects[path].hasTrustDialogAccepted = true` into `existing_json` for every
+/// trustable path in `dirs`, preserving all other keys untouched.
+///
+/// Returns:
+/// - `Ok(Some(json))` when at least one project entry was added or updated,
+/// - `Ok(None)` when all trustable paths were already marked trusted (no write needed),
+/// - `Err(msg)` when `existing_json` is malformed (caller must not overwrite).
+pub fn merge_claude_trusted_dirs(
+    existing_json: Option<&str>,
+    dirs: &[String],
+    home_dir: Option<&Path>,
+) -> Result<Option<String>, String> {
+    let mut target_keys = Vec::new();
+    for dir in dirs {
+        for key in trustable_project_paths(dir, home_dir) {
+            if !target_keys.contains(&key) {
+                target_keys.push(key);
+            }
+        }
+    }
+
+    if target_keys.is_empty() {
+        return Ok(None);
+    }
+
+    let mut root: serde_json::Value = match existing_json {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+            .map_err(|e| format!("failed to parse .claude.json: {e}"))?,
+        _ => serde_json::json!({}),
+    };
+
+    let root_obj = root
+        .as_object_mut()
+        .ok_or_else(|| ".claude.json root is not a JSON object".to_string())?;
+
+    let projects_val = root_obj
+        .entry("projects")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+
+    let projects = projects_val
+        .as_object_mut()
+        .ok_or_else(|| ".claude.json 'projects' field is not a JSON object".to_string())?;
+
+    let mut changed = false;
+    for key in target_keys {
+        let entry = projects
+            .entry(key)
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+
+        if let Some(obj) = entry.as_object_mut() {
+            let already_trusted = obj
+                .get("hasTrustDialogAccepted")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if !already_trusted {
+                obj.insert(
+                    "hasTrustDialogAccepted".to_string(),
+                    serde_json::Value::Bool(true),
+                );
+                changed = true;
+            }
+        }
+    }
+
+    if !changed {
+        return Ok(None);
+    }
+
+    serde_json::to_string_pretty(&root)
+        .map(Some)
+        .map_err(|e| format!("failed to serialize .claude.json: {e}"))
+}
+
+/// Ensure all given project directories have `hasTrustDialogAccepted: true` in Claude Code's
+/// `.claude.json`, using atomic temp-file + rename and skipping disk I/O if already trusted.
+pub fn ensure_claude_dirs_trusted(dirs: &[String]) {
+    if dirs.is_empty() {
+        return;
+    }
+
+    let Some(primary_path) = claude_config_path() else {
+        return;
+    };
+
+    let home = dirs::home_dir();
+    update_claude_trust_file(&primary_path, dirs, home.as_deref(), true);
+
+    // If a secondary `~/.claude/.claude.json` already exists (used by some wrapper setups),
+    // keep it in sync without creating it when absent.
+    if let Some(ref home_dir) = home {
+        let alt_path = home_dir.join(".claude").join(".claude.json");
+        if alt_path != primary_path && alt_path.exists() {
+            update_claude_trust_file(&alt_path, dirs, Some(home_dir.as_path()), false);
+        }
+    }
+}
+
+fn update_claude_trust_file(
+    path: &Path,
+    dirs: &[String],
+    home: Option<&Path>,
+    create_if_missing: bool,
+) {
+    let existing = if path.exists() {
+        match fs::read_to_string(path) {
+            Ok(content) => Some(content),
+            Err(e) => {
+                eprintln!("seemux: failed to read {}: {e}", path.display());
+                return;
+            }
+        }
+    } else if create_if_missing {
+        None
+    } else {
+        return;
+    };
+
+    let updated = match merge_claude_trusted_dirs(existing.as_deref(), dirs, home) {
+        Ok(Some(json)) => json,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("seemux: skipping Claude trust update for {}: {e}", path.display());
+            return;
+        }
+    };
+
+    let Some(parent) = path.parent() else { return };
+    let _ = fs::create_dir_all(parent);
+
+    match tempfile::NamedTempFile::new_in(parent) {
+        Ok(mut tmp) => {
+            if let Err(e) = tmp.write_all(updated.as_bytes()) {
+                eprintln!("seemux: failed to write temp {}: {e}", path.display());
+                return;
+            }
+            if let Err(e) = tmp.persist(path) {
+                eprintln!("seemux: failed to persist {}: {e}", path.display());
+            }
+        }
+        Err(e) => eprintln!("seemux: failed to create temp file for {}: {e}", path.display()),
+    }
 }
 
 /// Strip common OpenCode TUI title prefixes (e.g. `"OC | Title"`, `"OpenCode | Title"`).
@@ -603,5 +813,62 @@ mod tests {
             resolve_opencode_session_from_tabs_json(json, "/repo/missing", None),
             None,
         );
+    }
+
+    #[test]
+    fn merge_claude_trusted_dirs_preserves_existing_keys_and_skips_home_and_root() {
+        let home = Path::new("/home/pedro");
+        let existing = r#"{
+            "numStartups": 42,
+            "projects": {
+                "/home/pedro/projects/other": {
+                    "hasTrustDialogAccepted": true,
+                    "allowedTools": ["Bash"]
+                },
+                "/home/pedro/projects/repo-a": {
+                    "hasTrustDialogAccepted": false,
+                    "mcpServers": {"foo": {}}
+                }
+            }
+        }"#;
+
+        let dirs = vec![
+            "/home/pedro/projects/repo-a/".to_string(),
+            "/home/pedro/projects/repo-b".to_string(),
+            "/home/pedro".to_string(),
+            "/".to_string(),
+        ];
+
+        let updated = merge_claude_trusted_dirs(Some(existing), &dirs, Some(home))
+            .expect("merge succeeds")
+            .expect("should report changes");
+
+        let parsed: serde_json::Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(parsed["numStartups"], 42);
+        assert_eq!(parsed["projects"]["/home/pedro/projects/other"]["allowedTools"][0], "Bash");
+        assert_eq!(parsed["projects"]["/home/pedro/projects/repo-a"]["hasTrustDialogAccepted"], true);
+        assert!(parsed["projects"]["/home/pedro/projects/repo-a"]["mcpServers"].is_object());
+        assert_eq!(parsed["projects"]["/home/pedro/projects/repo-b"]["hasTrustDialogAccepted"], true);
+        assert!(parsed["projects"].get("/home/pedro").is_none());
+        assert!(parsed["projects"].get("/").is_none());
+
+        // Second merge with same dirs is a clean no-op (no unnecessary write)
+        let second = merge_claude_trusted_dirs(Some(&updated), &dirs, Some(home))
+            .expect("second merge succeeds");
+        assert_eq!(second, None);
+    }
+
+    #[test]
+    fn merge_claude_trusted_dirs_rejects_malformed_json_and_handles_missing_file() {
+        assert!(
+            merge_claude_trusted_dirs(Some("{not valid json"), &["/repo/x".to_string()], None)
+                .is_err()
+        );
+
+        let created = merge_claude_trusted_dirs(None, &["/repo/x".to_string()], None)
+            .expect("missing file creates minimal object")
+            .expect("should write new trust entry");
+        let parsed: serde_json::Value = serde_json::from_str(&created).unwrap();
+        assert_eq!(parsed["projects"]["/repo/x"]["hasTrustDialogAccepted"], true);
     }
 }

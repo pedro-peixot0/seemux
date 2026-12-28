@@ -1158,6 +1158,29 @@ impl SessionManager {
         self.config.borrow().agent_commands.clone()
     }
 
+    pub fn auto_trust_resumed_claude_dirs(&self) -> bool {
+        self.config.borrow().auto_trust_resumed_claude_dirs
+    }
+
+    /// Return the current/restored working directory for `session_id` (focused pane CWD
+    /// with fallback to the session's initial CWD).
+    pub fn session_cwd(&self, session_id: &str) -> Option<String> {
+        let cwds = self.session_cwds.borrow();
+        if let Some(sv) = self.split_views.get(session_id) {
+            let focused_pane = sv.focused_pane_id();
+            if let Some(cwd) = cwds.get(&focused_pane) {
+                return Some(cwd.clone());
+            }
+            if let Some(any_pane) = sv.any_pane_id()
+                && let Some(cwd) = cwds.get(&any_pane)
+            {
+                return Some(cwd.clone());
+            }
+        }
+        drop(cwds);
+        self.find_session(session_id).and_then(|s| s.cwd.clone())
+    }
+
     pub fn session_terminal(&self, session_id: &str) -> Option<Rc<VteTerminal>> {
         self.split_views.get(session_id).and_then(|sv| sv.focused_terminal())
     }
@@ -1185,9 +1208,10 @@ impl SessionManager {
 
     pub fn take_pending_resumes(&mut self) -> Vec<PendingResume> {
         let sidebar = &self.sidebar;
+        let split_layout = &self.split_layout;
 
         self.sessions.iter_mut()
-            .filter(|s| !sidebar.is_group_collapsed(&s.group_id))
+            .filter(|s| !sidebar.is_group_collapsed(&s.group_id) || split_layout.contains_session(&s.id))
             .filter_map(Self::take_pending_resume)
             .collect()
     }
@@ -1201,7 +1225,9 @@ impl SessionManager {
 
     pub fn spawn_deferred(&self) {
         for session in &self.sessions {
-            if !self.sidebar.is_group_collapsed(&session.group_id) {
+            if !self.sidebar.is_group_collapsed(&session.group_id)
+                || self.split_layout.contains_session(&session.id)
+            {
                 self.spawn_restored_panes(&session.id);
             }
         }
@@ -1215,9 +1241,65 @@ impl SessionManager {
         }
     }
 
+    fn collect_live_split_ratios(&self) -> HashMap<Vec<bool>, u16> {
+        let mut out = HashMap::new();
+        let Some(root_node) = self.split_layout.root() else {
+            return out;
+        };
+        let Some(root_widget) = self.stack.child_by_name(MULTI_SPLIT_PAGE) else {
+            return out;
+        };
+        let mut path = Vec::new();
+        Self::collect_node_ratios(root_node, &root_widget, &mut path, &mut out);
+        out
+    }
+
+    fn collect_node_ratios(
+        node: &ViewportNode,
+        widget: &Widget,
+        path: &mut Vec<bool>,
+        out: &mut HashMap<Vec<bool>, u16>,
+    ) {
+        let ViewportNode::Split { orientation, first, second, .. } = node else {
+            return;
+        };
+        let Some(paned) = widget.downcast_ref::<Paned>() else {
+            return;
+        };
+
+        let total = match orientation {
+            SplitOrientation::Horizontal => paned.width(),
+            SplitOrientation::Vertical => paned.height(),
+        };
+        let pos = paned.position();
+        if total > 1
+            && pos > 0
+            && pos < total
+            && let Some(milli) = crate::session::split_layout::ratio_to_milli(pos as f64 / total as f64)
+        {
+            out.insert(path.clone(), milli);
+        }
+
+        if let Some(start) = paned.start_child() {
+            path.push(false);
+            Self::collect_node_ratios(first, &start, path, out);
+            path.pop();
+        }
+        if let Some(end) = paned.end_child() {
+            path.push(true);
+            Self::collect_node_ratios(second, &end, path, out);
+            path.pop();
+        }
+    }
+
     /// Detach all widgets from the multi-session split page without dropping live terminals.
     fn clear_split_page(&mut self) {
         self.slot_header_popover.popdown();
+
+        let live_ratios = self.collect_live_split_ratios();
+        if !live_ratios.is_empty() {
+            self.split_layout.update_ratios(&live_ratios);
+        }
 
         if let Some(old_page) = self.stack.child_by_name(MULTI_SPLIT_PAGE) {
             self.stack.grab_focus();
@@ -1460,7 +1542,7 @@ impl SessionManager {
 
                 Some(slot_box.upcast())
             }
-            ViewportNode::Split { orientation, first, second } => {
+            ViewportNode::Split { orientation, ratio_milli, first, second } => {
                 let first_w = self.build_split_node_widget(first, focused_slot)?;
                 let second_w = self.build_split_node_widget(second, focused_slot)?;
 
@@ -1476,6 +1558,43 @@ impl SessionManager {
                 paned.set_shrink_end_child(false);
                 paned.set_resize_start_child(true);
                 paned.set_resize_end_child(true);
+
+                let applying_ratio = Rc::new(Cell::new(ratio_milli.is_some()));
+
+                if let Some(milli) = *ratio_milli {
+                    let is_horiz = gtk_orient == Orientation::Horizontal;
+                    let ratio = crate::session::split_layout::milli_to_ratio(milli);
+                    let last_total = Cell::new(0i32);
+                    let applying = applying_ratio.clone();
+                    paned.add_tick_callback(move |p, _clock| {
+                        let total = if is_horiz { p.width() } else { p.height() };
+                        if total <= 1 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        if total == last_total.get() {
+                            applying.set(false);
+                            return glib::ControlFlow::Break;
+                        }
+                        let target = ((total as f64) * ratio).round() as i32;
+                        p.set_position(target.clamp(1, total - 1));
+                        last_total.set(total);
+                        glib::ControlFlow::Continue
+                    });
+                }
+
+                // Mark state dirty when user drags a split divider so resized proportions persist
+                let mgr_pos = self.self_weak.clone();
+                let applying_notify = applying_ratio;
+                paned.connect_notify_local(Some("position"), move |p, _| {
+                    if !applying_notify.get()
+                        && p.is_mapped()
+                        && let Some(mgr) = mgr_pos.upgrade()
+                        && let Ok(m) = mgr.try_borrow()
+                    {
+                        m.notify_state_changed();
+                    }
+                });
+
                 Some(paned.upcast())
             }
         }
@@ -1670,6 +1789,19 @@ impl SessionManager {
             self.sync_viewport(true);
             self.notify_state_changed();
         }
+    }
+
+    /// Restore a persisted multi-session split layout from `sessions.json`.
+    pub fn restore_viewport_layout(
+        &mut self,
+        saved: &crate::config::SavedViewportLayout,
+        restored_session_ids: &[String],
+    ) -> bool {
+        if !self.split_layout.restore_from_saved(saved, restored_session_ids) {
+            return false;
+        }
+        self.sync_viewport(true);
+        true
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -2305,85 +2437,97 @@ impl SessionManager {
             .collect();
         let claude_aliases = self.config.borrow().claude_aliases.clone();
 
-        let state = SessionState {
-            sessions: ordered_ids.iter().filter_map(|id| {
-                let s = sessions_map.get(id.as_str())?;
+        let mut saved_sessions = Vec::new();
+        let mut saved_id_to_index: HashMap<&str, usize> = HashMap::new();
 
-                let split_tree = self.split_views.get(&s.id)
-                    .map(|sv| sv.to_saved(&cwds, &browser_panes))
-                    .unwrap_or_else(|| crate::config::SavedSplitNode::Leaf {
-                        cwd: cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
-                        url: None,
-                        page_title: None,
-                    });
+        for id in &ordered_ids {
+            let Some(s) = sessions_map.get(id.as_str()) else { continue };
 
-                let mut agent_provider = s.agent_provider.clone();
-                let mut agent_session_id = s.agent_session_id.clone();
-                let mut agent_binary = s.agent_binary.clone();
-                let mut agent_args = s.agent_args.clone();
-                let mut agent_continue = s.agent_continue;
+            let split_tree = self.split_views.get(&s.id)
+                .map(|sv| sv.to_saved(&cwds, &browser_panes))
+                .unwrap_or_else(|| crate::config::SavedSplitNode::Leaf {
+                    cwd: cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
+                    url: None,
+                    page_title: None,
+                });
 
-                // For spawned tabs without an unconsumed pending resume, inspect the live
-                // foreground process to detect OpenCode sessions and capture CLI flags.
-                let has_pending = s.pending_resume_id.is_some() || s.pending_resume_continue;
-                if !has_pending
-                    && let Some(term) = self.session_terminal(&s.id)
-                    && !term.needs_spawn()
-                {
-                    let detected = term.foreground_pid().and_then(|fg_pid| {
-                        let window_title = term.window_title();
-                        agent_detect::detect_foreground_agent(
-                            fg_pid,
-                            term.shell_pid(),
-                            window_title.as_deref(),
-                            &claude_aliases,
-                        )
-                    });
+            let mut agent_provider = s.agent_provider.clone();
+            let mut agent_session_id = s.agent_session_id.clone();
+            let mut agent_binary = s.agent_binary.clone();
+            let mut agent_args = s.agent_args.clone();
+            let mut agent_continue = s.agent_continue;
 
-                    if let Some(det) = detected {
-                        if det.provider == "opencode" {
-                            agent_provider = Some(det.provider);
+            // For spawned tabs without an unconsumed pending resume, inspect the live
+            // foreground process to detect OpenCode sessions and capture CLI flags.
+            let has_pending = s.pending_resume_id.is_some() || s.pending_resume_continue;
+            if !has_pending
+                && let Some(term) = self.session_terminal(&s.id)
+                && !term.needs_spawn()
+            {
+                let detected = term.foreground_pid().and_then(|fg_pid| {
+                    let window_title = term.window_title();
+                    agent_detect::detect_foreground_agent(
+                        fg_pid,
+                        term.shell_pid(),
+                        window_title.as_deref(),
+                        &claude_aliases,
+                    )
+                });
+
+                if let Some(det) = detected {
+                    if det.provider == "opencode" {
+                        agent_provider = Some(det.provider);
+                        agent_binary = Some(det.binary);
+                        agent_args = det.args;
+                        agent_session_id = det.session_id;
+                        agent_continue = det.continue_last;
+                    } else {
+                        agent_provider = Some(det.provider);
+                        if agent_binary.is_none() {
                             agent_binary = Some(det.binary);
-                            agent_args = det.args;
-                            agent_session_id = det.session_id;
-                            agent_continue = det.continue_last;
-                        } else {
-                            agent_provider = Some(det.provider);
-                            if agent_binary.is_none() {
-                                agent_binary = Some(det.binary);
-                            }
-                            agent_args = det.args;
-                            if agent_session_id.is_none() {
-                                agent_session_id = det.session_id;
-                            }
-                            agent_continue = false;
                         }
-                    } else if agent_provider.as_deref() == Some("opencode") {
-                        // OpenCode is no longer running in this tab — don't reopen it on restart
-                        agent_provider = None;
-                        agent_session_id = None;
-                        agent_binary = None;
-                        agent_args.clear();
+                        agent_args = det.args;
+                        if agent_session_id.is_none() {
+                            agent_session_id = det.session_id;
+                        }
                         agent_continue = false;
                     }
+                } else if agent_provider.as_deref() == Some("opencode") {
+                    // OpenCode is no longer running in this tab — don't reopen it on restart
+                    agent_provider = None;
+                    agent_session_id = None;
+                    agent_binary = None;
+                    agent_args.clear();
+                    agent_continue = false;
                 }
+            }
 
-                Some(SavedSession {
-                    title: s.title.clone(),
-                    custom_title: s.custom_title.clone(),
-                    split_tree,
-                    group_id: s.group_id.clone(),
-                    session_type: Some(s.session_type),
-                    agent_provider,
-                    agent_session_id,
-                    agent_binary,
-                    agent_args,
-                    agent_continue,
-                    worktree: s.worktree.clone(),
-                })
-            }).collect(),
+            let idx = saved_sessions.len();
+            saved_id_to_index.insert(s.id.as_str(), idx);
+
+            saved_sessions.push(SavedSession {
+                title: s.title.clone(),
+                custom_title: s.custom_title.clone(),
+                split_tree,
+                group_id: s.group_id.clone(),
+                session_type: Some(s.session_type),
+                agent_provider,
+                agent_session_id,
+                agent_binary,
+                agent_args,
+                agent_continue,
+                worktree: s.worktree.clone(),
+            });
+        }
+
+        let live_ratios = self.collect_live_split_ratios();
+        let viewport_layout = self.split_layout.to_saved(&saved_id_to_index, &live_ratios);
+
+        let state = SessionState {
+            sessions: saved_sessions,
             groups,
             active_session_index,
+            viewport_layout,
         };
 
         state.save();
