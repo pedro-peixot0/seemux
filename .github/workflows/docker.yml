@@ -2,7 +2,7 @@ name: Docker CI Image
 
 on:
   push:
-    branches: [master, v2/main]
+    branches: [master, main]
     paths:
       - Dockerfile
       - .github/workflows/docker.yml

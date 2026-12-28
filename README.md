@@ -1,45 +1,82 @@
-# seemux
+<div align="center">
+  <img src="extra/logo/seemux-256x256.png" alt="seemux logo" width="112" height="112" />
+  <h1>seemux</h1>
+  <p><strong>A native GTK4 terminal multiplexer for Linux built for AI coding agents.</strong></p>
+  <p>
+    Community-maintained <strong>v2</strong> evolution of
+    <a href="https://github.com/asermax/seemux">asermax/seemux</a>, inspired by
+    <a href="https://github.com/manaflow-ai/cmux">cmux</a>.
+  </p>
 
-A GTK4 terminal multiplexer for Linux with Claude Code integration, inspired by [cmux](https://github.com/manaflow-ai/cmux).
+  <p>
+    <a href="https://github.com/pedro-peixot0/seemux/releases/latest">
+      <img src="https://img.shields.io/github/v/release/pedro-peixot0/seemux?style=flat-square&color=89b4fa&label=release" alt="Latest release" />
+    </a>
+    <img src="https://img.shields.io/badge/platform-Linux%20x86__64-a6e3a1?style=flat-square" alt="Linux x86_64" />
+    <img src="https://img.shields.io/badge/format-AppImage%20%7C%20Tarball-cba6f7?style=flat-square" alt="AppImage and Tarball" />
+    <img src="https://img.shields.io/badge/built%20with-Rust%20%C2%B7%20GTK4%20%C2%B7%20VTE4-fab387?style=flat-square" alt="Rust GTK4 VTE4" />
+  </p>
 
-## Features
+  <p>
+    <a href="#highlights-in-v2">Highlights</a> ·
+    <a href="#installation">Install</a> ·
+    <a href="#ai-agent-integration">AI Agents</a> ·
+    <a href="#tab-groups--git-worktrees">Git Worktrees</a> ·
+    <a href="#keyboard-shortcuts">Shortcuts</a> ·
+    <a href="#configuration">Configuration</a> ·
+    <a href="#credits--lineage">Credits</a>
+  </p>
+</div>
 
-- **Tabbed terminal** with vertical sidebar showing title, git branch, status pill, and notification badges
-- **Collapsible sidebar** — collapse to a minimal 24px bar with colored status dots; expand back to full view (Ctrl+Shift+B)
-- **Split panes** — horizontal and vertical splits within any tab, with click-to-focus and directional navigation
-- **Tab groups** — organize tabs into named, collapsible groups with drag-and-drop reordering
-- **Claude Code integration** — real-time session status (Running, Needs Input, Completed, Error) and desktop notifications via a Claude Code plugin, with automatic session resume on restart
-- **Agent Teams support** — tmux shim intercepts Claude Code team commands, spawning subagent sessions as seemux tabs in dedicated team groups
-- **PR detection** — automatically detects PRs created by Claude via `gh pr` and shows a clickable badge on the tab
-- **Running command detection** — shows a Running status pill for long-running terminal commands (3s debounce) and notifies on completion when the tab is backgrounded
-- **System tray** — branded tray icon with notification badge (unread count), click to toggle dropdown or activate window
-- **Dropdown mode** — quake-style terminal toggled via `seemux toggle` or a global shortcut
-- **Editor integration** — Ctrl+Click or right-click file:// links to open in neovim with per-terminal socket reuse
-- **Session persistence** — tabs, groups, splits, working directories, sidebar state, and Claude sessions restored on restart; collapsed groups defer terminal spawning until expanded
-- **Tab peek** — tabs with notifications or running commands automatically peek out of collapsed groups
-- **Auto-update** — checks GitHub Releases on launch, notifies via a discreet sidebar banner, and installs with user permission (supports AppImage and tarball installs with SHA-256 verification)
-- **Themes** — Catppuccin Mocha (default) and Dracula
+<br />
 
-## Requirements
+<p align="center">
+  <img src="docs/assets/hero.png" alt="seemux v2 showing multi-session color-synced split screen with Claude Code, OpenCode, Git worktrees, live PR badges, and sidebar status pills in Catppuccin Mocha" width="100%" />
+  <br />
+  <sub>
+    <strong>seemux v2</strong> running three live sessions side by side with synchronized per-tab colors (Blue, Green, Peach),
+    isolated Git worktrees, automatic GitHub PR badges, real-time agent status pills, and unread notification previews.
+  </sub>
+</p>
 
-- **Portable AppImage (`*.AppImage`):** Works on **Ubuntu 22.04+, Debian 12+, Fedora, Arch**, and most Linux x86_64 distributions. Bundles GTK4, VTE4, `gtk4-layer-shell`, and `glibc` with no sandbox (your host shell, CLI tools, and `$PATH` work directly).
-- **Native tarball (`*.tar.gz`) / building from source:** Requires **Ubuntu 24.04+, Debian 13+ (trixie), Fedora 40+, Arch Linux**, or another distro providing GTK4 (`4.12+`), VTE4 (`0.76+`), and `libdbus-1`.
-- `socat` (optional, required for Claude Code hook notifications).
+---
 
-## Install
+## Highlights in v2
 
-### Portable AppImage (recommended for Ubuntu 22.04 / Debian 12 / any Linux x86_64)
+- **Multi-Session Split Screen with Synced Colors** — View multiple independent sessions side by side (`Ctrl+Click` any sidebar tab or right-click → *Open in Split*). Each session gets an 8-color palette identity synchronized between its sidebar indicator rail and its split pane border and header.
+- **Tab Groups & Managed Git Worktrees** — Organize work into named, collapsible groups with an optional working directory. Enable **Worktree Mode** to spin up isolated Git worktrees per tab (`Ctrl+Shift+K`), with automatic dirty/unpushed safeguards when closing a worktree tab.
+- **AI Coding Agent Integration (Claude Code, OpenCode & Pi)** — Real-time status pills (`Running`, `Needs input`, `Completed`, `Error`), unread notification badges with previews, desktop notifications via Unix socket hooks, automatic session resume across restarts with preserved CLI flags, customizable `[agent_commands]`, and automatic GitHub PR detection (`gh pr`).
+- **Unified Zoom & Persistent Session Renaming** — Zoom both terminal text and sidebar UI together (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`) persisted to `config.toml`. Rename any session inline (`F2` / `Ctrl+Shift+R`) with a persistent `custom_title` that overrides automatic titles.
+- **Built-in Auto-Updater** — Checks GitHub Releases silently on launch, shows a discreet sidebar update banner, verifies downloads with `SHA-256`, and updates in-place (AppImage and tarball installs) with clean relaunch.
+- **Multi-Instance Isolation** — Run completely independent `seemux` instances side by side via `SEEMUX_INSTANCE=<name>` with isolated GTK app IDs, sockets, and session state.
+- **Core Multiplexer Foundations** — Intra-tab split panes, collapsible 24px minimal sidebar (`Ctrl+Shift+B`), Quake-style dropdown mode (`seemux toggle`), system tray with unread badge, drag-and-drop tab/group reordering, `file://` → Neovim socket integration, optional Carbonyl browser tabs (`Ctrl+Shift+O`), and **Catppuccin Mocha** / **Dracula** themes.
 
-Download `seemux-v2.x.y-linux-x86_64.AppImage` from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), make it executable, and run it:
+---
+
+## Installation
+
+Choose the distribution package that best fits your Linux system:
+
+| Method | Supported Distros | Notes |
+|--------|-------------------|-------|
+| **Portable AppImage** *(Recommended)* | **Ubuntu 22.04+, Debian 12+, Fedora, Arch**, most x86_64 distros | Bundles GTK4, VTE4, `gtk4-layer-shell`, and `glibc`. **No sandbox** — your host shell, CLI tools, and `$PATH` work directly. Supports auto-update. |
+| **Native Tarball (`.tar.gz`)** | **Ubuntu 24.04+, Debian 13+ (trixie), Fedora 40+, Arch** | Smaller download using system GTK4 (`4.12+`) & VTE4 (`0.76+`), with bundled `libgtk4-layer-shell.so.0` and `install.sh`. Supports auto-update. |
+| **Build from Source** | Distros with Rust `1.85+`, GTK4 `4.12+`, VTE4 `0.76+` | Full manual build via Cargo. |
+
+> **Optional dependency:** Install `socat` (`sudo apt install socat` / `pacman -S socat`) to enable Claude Code hook notifications.
+
+### 1. Portable AppImage (Recommended)
+
+Download `seemux-v2.x.y-linux-x86_64.AppImage` from [**GitHub Releases**](https://github.com/pedro-peixot0/seemux/releases/latest), make it executable, and run it:
 
 ```bash
 chmod +x seemux-v2.x.y-linux-x86_64.AppImage
 ./seemux-v2.x.y-linux-x86_64.AppImage
 ```
 
-### Native tarball (smaller download for Ubuntu 24.04+ / Debian 13+ / Fedora 40+ / Arch)
+### 2. Native Tarball
 
-Download `seemux-v2.x.y-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), extract it, and run the bundled installer:
+Download `seemux-v2.x.y-linux-x86_64.tar.gz` from [**GitHub Releases**](https://github.com/pedro-peixot0/seemux/releases/latest), extract it, and run the bundled installer:
 
 ```bash
 tar -xzf seemux-v2.x.y-linux-x86_64.tar.gz
@@ -47,13 +84,14 @@ cd seemux-v2.x.y-linux-x86_64
 ./install.sh
 ```
 
-`install.sh` installs `seemux`, `seemux-tmux-shim`, the bundled `libgtk4-layer-shell.so.0` (resolved automatically via `$ORIGIN/../lib`), desktop entry, and icons into `~/.local` (override with `PREFIX=/path/to/prefix ./install.sh`).
+`install.sh` installs `seemux`, `seemux-tmux-shim`, the bundled `libgtk4-layer-shell.so.0` (resolved via `$ORIGIN/../lib`), desktop entry, and icons into `~/.local`. Override the target prefix with `PREFIX=/path/to/prefix ./install.sh`.
 
-### Build from source
+### 3. Build from Source
 
-Requires **Rust 1.85+** (edition 2024) on Ubuntu 24.04+ / Debian 13+ (or equivalent).
+<details>
+<summary>Show build instructions (Rust 1.85+, Ubuntu 24.04 / Debian 13+ or equivalent)</summary>
 
-1. Install system dependencies (Ubuntu 24.04 / Debian 13+):
+1. **Install system dependencies** (Ubuntu 24.04 / Debian 13+):
 
 ```bash
 sudo apt-get update
@@ -72,7 +110,7 @@ sudo apt-get install -y \
   socat
 ```
 
-2. Build and install `gtk4-layer-shell` (not packaged in Ubuntu 24.04 apt — Ubuntu's `libgtk-layer-shell-dev` is GTK3 only; on Arch/Fedora/Debian 13+ you can install your distro's `gtk4-layer-shell` dev package instead):
+2. **Build and install `gtk4-layer-shell`** *(not packaged in Ubuntu 24.04 apt — Ubuntu's `libgtk-layer-shell-dev` is GTK3 only; on Arch/Fedora/Debian 13+ you can install your distro's `gtk4-layer-shell` dev package instead)*:
 
 ```bash
 git clone --depth 1 --branch v1.3.0 https://github.com/wmww/gtk4-layer-shell.git /tmp/gtk4-layer-shell
@@ -84,26 +122,56 @@ sudo ldconfig
 rm -rf /tmp/gtk4-layer-shell
 ```
 
-3. Build seemux:
+3. **Compile seemux**:
 
 ```bash
-cargo build --release
+cargo build --release --locked
 ```
 
-The binaries will be at `target/release/seemux` and `target/release/seemux-tmux-shim`.
+The resulting binaries are placed at `target/release/seemux` and `target/release/seemux-tmux-shim`.
 
-## Usage
+</details>
+
+---
+
+## Usage & Core Workflows
+
+### Launch Modes & Multiple Instances
 
 ```bash
-seemux           # Launch the terminal
-seemux toggle    # Toggle dropdown window (bind to a global hotkey)
+seemux                    # Launch the main terminal window
+seemux toggle             # Toggle the Quake-style dropdown window (bind to a global shortcut)
+seemux --quake            # Launch directly in Quake dropdown mode
+
+# Run a completely isolated second instance (separate socket, app ID, and sessions.json)
+SEEMUX_INSTANCE=work seemux
 ```
 
-## Claude Code Integration
+### Multi-Session Split Screen
 
-Seemux includes a Claude Code plugin that sends session lifecycle events to seemux via Unix socket, enabling real-time status indicators and notification badges on your terminal tabs.
+In addition to traditional splits inside a single tab (`Ctrl+Shift+H` / `Ctrl+Shift+E`), **seemux v2** lets you display multiple independent sidebar sessions simultaneously in a split layout:
 
-### Plugin Setup
+- **`Ctrl+Click`** any tab in the sidebar to open it side by side with the current session.
+- **Right-click** any tab → **Open in Split (Right)** or **Open in Split (Down)** to arrange arbitrary horizontal/vertical session grids.
+- Navigate between split panes with **`Alt+h` / `Alt+j` / `Alt+k` / `Alt+l`**.
+- Close the focused multi-session slot with **`Ctrl+Shift+X`** (the underlying session stays alive in the sidebar).
+- Every session has a distinct color from the theme's 8-color palette, keeping the sidebar rail and split pane frame/header visually synced at a glance.
+
+### Tab Groups & Git Worktrees
+
+- Create named groups via **`Ctrl+Shift+G`** or the sidebar **`+ New Group`** button, and drag tabs between groups.
+- Right-click a group header to configure an **initial working directory** and toggle **Worktree Mode**.
+- Press **`Ctrl+Shift+K`** (or click `+` in a Worktree Mode group) to create a new session backed by an isolated `git worktree` (stored under `~/.local/share/seemux/worktrees` by default, or `worktree_base_dir` in `config.toml`).
+- Closing a worktree tab inspects the worktree for uncommitted changes or unpushed commits and prompts you to **Keep Worktree** or **Remove Worktree** (with an optional checkbox to delete the local branch).
+- Collapsing a group (`Ctrl+Shift+.` or clicking its header) hides its tabs and aggregates the highest-priority status dot and unread notification count right onto the group header.
+
+---
+
+## AI Agent Integration
+
+### Claude Code Hooks Plugin
+
+Seemux ships a Claude Code plugin that streams session lifecycle events over a Unix socket for real-time sidebar status pills and desktop notifications:
 
 ```bash
 # Add the seemux plugin marketplace
@@ -113,130 +181,165 @@ claude /plugins marketplace add github pedro-peixot0/seemux
 claude /plugins install seemux-hooks
 ```
 
-That's it. When you run `claude` inside a seemux terminal, the plugin detects the `$SEEMUX_SOCKET` env var and sends events automatically. Your existing Claude Code settings and hooks are preserved — the plugin hooks are additive.
+Your existing Claude Code settings and hooks are preserved — the plugin hooks are strictly additive and exit silently when run outside `seemux`.
 
-### How It Works
-
-```
-Claude Code ──hooks──> seemux-hook.sh ──Unix socket──> seemux ──> UI updates
+```text
+Claude Code ──hooks──▶ seemux-hook.sh ──Unix socket (JSON-RPC 2.0)──▶ seemux ──▶ Status pills, badges & notifications
 ```
 
-1. Seemux sets `SEEMUX_SOCKET` and `SEEMUX_SESSION_ID` env vars in each terminal
-2. The plugin's hook scripts read these env vars and send event JSON to the socket
-3. Seemux receives events on its background thread and updates the sidebar:
-   - **Status pill** — Running (blue), Needs Input (yellow), Completed (green), Error (red), Idle (gray)
-   - **Notification badge** — unread count with preview text
-   - **Desktop notifications** — for Permission, Error, and Waiting events when the tab is not active
-4. On restart, Claude sessions are automatically resumed via `claude --resume`
+1. Seemux injects `SEEMUX_SOCKET` and `SEEMUX_SESSION_ID` into every terminal.
+2. Hook events update the sidebar with live **Status pills** (`Running`, `Needs input`, `Completed`, `Error`), **Notification badges** with message previews, and **Desktop notifications** when a background tab needs permission or finishes.
+3. Git branches and open GitHub PRs (`gh pr list`) are detected automatically and displayed as clickable `PR#<num>` badges (`Ctrl+Click` to open in your browser).
+
+### Session Resume, OpenCode & `[agent_commands]`
+
+When you restart `seemux`, active **Claude Code** and **OpenCode** sessions are restored automatically in their original working directories (and Git worktrees), preserving CLI flags such as `--dangerously-skip-permissions`.
+
+You can customize the wrapper command used to resume each agent provider via `[agent_commands]` in `~/.config/seemux/config.toml`:
+
+```toml
+# Default in v2.2.0 (uses the `mia launch` wrapper):
+[agent_commands]
+claude = "mia launch claude"
+opencode = "mia launch opencode"
+```
+
+> **Using standard `claude` or `opencode` without `mia`?** Override `[agent_commands]` in `~/.config/seemux/config.toml` so session resume invokes the binaries directly:
+> ```toml
+> [agent_commands]
+> claude = "claude"
+> opencode = "opencode"
+> ```
+
+### Agent Teams & Pi Extension
+
+- **Claude Code Agent Teams**: Set `agent_teams_shim = true` in `config.toml` to deploy `seemux-tmux-shim` on the terminal `$PATH`, intercepting team `tmux` commands and spawning subagent sessions as tabs inside dedicated team groups.
+- **Pi (`pi.dev`)**: A companion extension is included in [`plugins/seemux-pi`](plugins/seemux-pi).
+
+---
+
+## Auto-Update
+
+When `check_for_updates = true` (enabled by default), `seemux` performs a silent background check against GitHub Releases on launch:
+
+- If a newer release is found, a discreet update banner appears at the bottom of the sidebar.
+- Clicking **Update** downloads the matching release asset (`.AppImage` or `.tar.gz`), verifies its digest against `SHA256SUMS.txt`, atomically installs the update, and relaunches `seemux` cleanly (preserving your saved sessions).
+- Set `check_for_updates = false` in `~/.config/seemux/config.toml` to disable update checks completely.
+
+---
 
 ## Keyboard Shortcuts
 
-### Tabs
+### Tabs & Sessions
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+T | New tab (inherits active terminal's CWD) |
-| Ctrl+Shift+W | Close pane (or tab if single pane) |
-| F2 / Ctrl+Shift+R | Rename active tab (leave empty to reset to automatic name) |
-| Ctrl+Tab / Ctrl+Page Down | Next tab |
-| Ctrl+Shift+Tab / Ctrl+Page Up | Previous tab |
-| Alt+Page Down | Next tab |
-| Alt+Page Up | Previous tab |
-| Alt+1-9 / Ctrl+1-9 | Jump to tab by index |
-| Hold Alt | Show tab index numbers in sidebar |
+| `Ctrl+Shift+T` | New tab (inherits active terminal's CWD) |
+| `Ctrl+Shift+K` | New Git worktree tab in the active group |
+| `Ctrl+Shift+O` | Open a Carbonyl browser tab |
+| `Ctrl+Shift+W` | Close active pane (or tab if single pane) |
+| `F2` / `Ctrl+Shift+R` | Rename active tab (leave empty to reset to automatic title) |
+| `Ctrl+Tab` / `Ctrl+Page Down` / `Alt+Page Down` | Next tab |
+| `Ctrl+Shift+Tab` / `Ctrl+Page Up` / `Alt+Page Up` | Previous tab |
+| `Alt+1`–`9` / `Ctrl+1`–`9` | Jump to tab by index |
+| Hold `Alt` | Overlay tab index numbers in the sidebar |
 
-### Sidebar
-
-| Shortcut | Action |
-|----------|--------|
-| Ctrl+Shift+B | Toggle sidebar collapse/expand |
-
-### Groups
+### Multi-Session & Pane Splits
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+G | New group |
-| Ctrl+Alt+Page Down | Next group |
-| Ctrl+Alt+Page Up | Previous group |
-| Ctrl+Shift+] | Collapse active group |
-| Ctrl+Shift+[ | Expand active group |
+| `Ctrl+Click` *(sidebar tab)* | Open session side by side in multi-session split screen |
+| `Ctrl+Shift+X` | Close focused multi-session split slot (keeps session open in sidebar) |
+| `Ctrl+Shift+H` | Split horizontal (new pane inside current tab) |
+| `Ctrl+Shift+E` | Split vertical (new pane inside current tab) |
+| `Alt+h` / `Alt+j` / `Alt+k` / `Alt+l` | Focus pane or split session left / down / up / right |
 
-### Notifications
-
-| Shortcut | Action |
-|----------|--------|
-| Alt+Shift+Page Down | Next tab with notifications (falls back to next tab) |
-| Alt+Shift+Page Up | Previous tab with notifications (falls back to previous tab) |
-| Ctrl+Shift+Page Down | Next running tab |
-| Ctrl+Shift+Page Up | Previous running tab |
-
-### Split Panes
+### Sidebar, Groups & Notifications
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+H | Split horizontal (new pane inside tab) |
-| Ctrl+Shift+E | Split vertical (new pane inside tab) |
-| Ctrl+Click (sidebar tab) | Open session side-by-side in split screen |
-| Ctrl+Shift+X | Close focused multi-session split slot (keeps session open) |
-| Alt+h | Focus pane / split session left |
-| Alt+j | Focus pane / split session down |
-| Alt+k | Focus pane / split session up |
-| Alt+l | Focus pane / split session right |
+| `Ctrl+Shift+B` | Toggle sidebar collapse / expand (24px minimal rail) |
+| `Ctrl+Shift+G` | Create new tab group |
+| `Ctrl+Shift+.` | Toggle collapse / expand for the active group |
+| `Ctrl+Alt+Page Down` / `Ctrl+Alt+Page Up` | Next / previous group |
+| `Alt+Shift+Page Down` / `Alt+Shift+Page Up` | Next / previous tab with notifications |
+| `Ctrl+Shift+Page Down` / `Ctrl+Shift+Page Up` | Next / previous running tab |
 
-### Terminal
+### Terminal, Zoom & Window
 
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+C | Copy |
-| Ctrl+Shift+V | Paste |
-| Ctrl+Click | Open URL under cursor (file:// opens in editor, others in browser) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste |
+| `Ctrl+Click` *(terminal URL)* | Open link (`file://` text files open in Neovim, other URLs in browser) |
+| `Ctrl+=` / `Ctrl++` | Zoom in (terminal & sidebar) |
+| `Ctrl+-` | Zoom out (terminal & sidebar) |
+| `Ctrl+0` | Reset zoom to 100% |
+| `Ctrl+Scroll` | Zoom in / out (terminal & sidebar) |
+| `Ctrl+Shift+N` | Open new window |
 
-### Window
+<details>
+<summary>Context menus & Drag-and-Drop</summary>
 
-| Shortcut | Action |
-|----------|--------|
-| Ctrl+Shift+N | New window |
-| Ctrl+= / Ctrl++ | Zoom in (terminal & sidebar) |
-| Ctrl+- | Zoom out (terminal & sidebar) |
-| Ctrl+0 | Reset zoom to 100% |
-| Ctrl+Scroll | Zoom in / out (terminal & sidebar) |
+- **Terminal right-click**: Copy, Paste, Split Horizontal, Split Vertical, Close — plus *Open in Editor (neovim)* / *Open with external App* on `file://` links, or *Open URL* on web links.
+- **Tab right-click**: Rename Tab, Open in Split (Right), Open in Split (Down), Close, Close Others.
+- **Group header right-click**: Rename Group, Set Working Directory, Toggle Worktree Mode, Delete Group.
+- **Drag and Drop**: Drag tabs to reorder within a group or move them between groups.
 
-### Context Menu
+</details>
 
-Right-click on the terminal area for: Copy, Paste, Split Horizontal, Split Vertical, Close. When clicking on a URL, additional options appear:
-- **file:// links (text files)**: Open in Editor (neovim), Open with external App
-- **Other URLs**: Open URL
-
-Right-click on a tab for: Rename Tab, Open in Split (Right), Open in Split (Down), Close, Close Others.
-
-Right-click on a group header for: Rename Group, Delete Group.
-
-### Drag and Drop
-
-Tabs can be dragged between groups and reordered within a group.
+---
 
 ## Configuration
 
-Config file at `~/.config/seemux/config.toml`:
+Configuration lives at `~/.config/seemux/config.toml` (auto-created on first launch):
 
 ```toml
-font_family = "Monospace"         # Font family
-font_size = 13                    # Font size in points
-scrollback_lines = 10000          # Terminal scrollback buffer
-sidebar_width = 200               # Sidebar width in pixels
-color_scheme = "catppuccin-mocha" # "catppuccin-mocha" or "dracula"
-dropdown_width_percent = 90       # Dropdown window width (% of screen)
-dropdown_height_percent = 50      # Dropdown window height (% of screen)
-dropdown_animation_ms = 200       # Dropdown slide animation duration
-sidebar_collapsed = false         # Start with sidebar collapsed
-zoom = 1.0                        # UI & terminal zoom factor (0.5–3.0)
-check_for_updates = true          # Check GitHub Releases on startup
+# Typography & terminal
+font_family = "Monospace"          # Terminal font family (e.g., "JetBrains Mono")
+font_size = 13                     # Base terminal font size in points
+scrollback_lines = 10000           # Terminal scrollback buffer
+enable_emoji_sequences = false     # Allow multi-codepoint emoji sequences in VTE
+
+# Appearance & layout
+color_scheme = "catppuccin-mocha"  # "catppuccin-mocha" or "dracula"
+sidebar_width = 200                # Sidebar width in pixels
+sidebar_collapsed = false          # Start with the sidebar collapsed
+zoom = 1.0                         # Unified terminal & sidebar zoom factor (0.5–3.0)
+browser_zoom = 1.5                 # Zoom factor for Carbonyl browser tabs
+
+# Quake dropdown mode
+dropdown_width_percent = 90        # Dropdown window width (% of screen)
+dropdown_height_percent = 50       # Dropdown window height (% of screen)
+dropdown_animation_ms = 500        # Slide animation duration in milliseconds
+
+# System tray & updates
+tray_enabled = true                # Show system tray icon with unread badge
+tray_icon = "seemux"               # Tray icon name
+check_for_updates = true           # Check GitHub Releases silently on startup
+
+# AI agents & Git worktrees
+claude_aliases = ["claude"]        # Binary aliases recognized as Claude Code
+agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams
+# worktree_base_dir = "~/.local/share/seemux/worktrees"
+
+# Optional per-provider launch commands for session resume
+[agent_commands]
+claude = "claude"                  # Default in v2.2.0: "mia launch claude"
+opencode = "opencode"              # Default in v2.2.0: "mia launch opencode"
 ```
 
-## File Locations
+### File Locations
 
-| File | Path |
-|------|------|
-| Config | `~/.config/seemux/config.toml` |
-| Session state | `~/.local/state/seemux/sessions.json` |
-| Runtime socket | `$XDG_RUNTIME_DIR/seemux/seemux.sock` |
+| Purpose | Default Path | With `SEEMUX_INSTANCE=<name>` |
+|---------|--------------|-------------------------------|
+| Configuration | `~/.config/seemux/config.toml` | `~/.config/seemux/config.toml` |
+| Session state | `~/.local/state/seemux/sessions.json` | `~/.local/state/seemux-<name>/sessions.json` |
+| Managed worktrees | `~/.local/share/seemux/worktrees/` | `~/.local/share/seemux/worktrees/` *(or `worktree_base_dir`)* |
+| Runtime IPC socket | `$XDG_RUNTIME_DIR/seemux/seemux.sock` | `$XDG_RUNTIME_DIR/seemux-<name>/seemux.sock` |
+
+---
+
+## Credits & Lineage
+
+- **Original project (v1):** [**asermax/seemux**](https://github.com/asermax/seemux) created the GTK4/VTE4 architecture, sidebar, hook protocol, and v1.x releases. This repository began as a fork and is now maintained independently as **seemux v2** on the `main` branch (the `master` branch is preserved at upstream `v1.8.1` as a reference).
+- **Inspiration:** [**cmux**](https://github.com/manaflow-ai/cmux).

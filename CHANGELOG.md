@@ -2,6 +2,61 @@
 
 <!-- version list -->
 
+## v2.2.0 (2026-12-28)
+
+### Features
+
+- **updater**: Add silent GitHub Releases startup update check, discreet sidebar banner, SHA-256 verified self-installer (AppImage & tarball), and clean relaunch
+  ([`589b68a`](https://github.com/pedro-peixot0/seemux/commit/589b68a))
+
+### Maintenance
+
+- **release**: Bump version to v2.2.0
+  ([`a5b1598`](https://github.com/pedro-peixot0/seemux/commit/a5b1598))
+
+
+## v2.1.0 (2026-12-28)
+
+### Features
+
+- **session**: Support viewing multiple sessions side by side in multi-session split screen (`Ctrl+Click` sidebar tab, right-click split actions, `Ctrl+Shift+X` close slot)
+  ([`957cdc7`](https://github.com/pedro-peixot0/seemux/commit/957cdc7))
+- **theme**: Assign per-tab 8-color palette synchronized between sidebar rail indicators and split pane borders/headers
+  ([`9ba3a38`](https://github.com/pedro-peixot0/seemux/commit/9ba3a38))
+- **sidebar**: Allow inline session renaming (`F2` / `Ctrl+Shift+R`) with persistent `custom_title`
+  ([`75e0b3e`](https://github.com/pedro-peixot0/seemux/commit/75e0b3e))
+
+### Maintenance
+
+- **release**: Bump version to v2.1.0
+  ([`22a83a5`](https://github.com/pedro-peixot0/seemux/commit/22a83a5))
+
+
+## v2.0.0 (2026-12-28)
+
+First independent v2 release evolved from [asermax/seemux](https://github.com/asermax/seemux) (`v1.8.1`).
+
+### Features
+
+- **release**: Build portable Linux x86_64 AppImage (Ubuntu 22.04+, Debian 12+, Fedora, Arch) and native tarball with `install.sh` and `SHA256SUMS.txt`
+  ([`c721bca`](https://github.com/pedro-peixot0/seemux/commit/c721bca), [`5e8b07d`](https://github.com/pedro-peixot0/seemux/commit/5e8b07d))
+- **app**: Add unified terminal and sidebar zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0` / `Ctrl+Scroll`) persisted in `config.toml`
+  ([`a4a8cba`](https://github.com/pedro-peixot0/seemux/commit/a4a8cba))
+- **worktree**: Support managed per-session Git worktrees in tab groups (`Ctrl+Shift+K`) with dirty/unpushed close safeguards
+  ([`db9bafa`](https://github.com/pedro-peixot0/seemux/commit/db9bafa))
+- **sidebar**: Add optional initial working directory per group, indented grouped tabs, improved group drag-and-drop, and full group collapse with aggregated header status/badges
+  ([`290f1ef`](https://github.com/pedro-peixot0/seemux/commit/290f1ef), [`7ec6ab7`](https://github.com/pedro-peixot0/seemux/commit/7ec6ab7), [`7957c15`](https://github.com/pedro-peixot0/seemux/commit/7957c15))
+- **session**: Support OpenCode session resume, preserved CLI flags on restart, and customizable `[agent_commands]`
+  ([`9529ed6`](https://github.com/pedro-peixot0/seemux/commit/9529ed6), [`c981989`](https://github.com/pedro-peixot0/seemux/commit/c981989))
+- **runtime**: Support `SEEMUX_INSTANCE` for isolated side-by-side seemux instances
+  ([`ed5cb65`](https://github.com/pedro-peixot0/seemux/commit/ed5cb65))
+
+### Bug Fixes
+
+- **release**: Use bash shell in GitHub Actions packaging steps
+  ([`9735582`](https://github.com/pedro-peixot0/seemux/commit/9735582))
+
+
 ## v1.8.1 (2026-07-08)
 
 ### Bug Fixes
