@@ -164,6 +164,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     window.set_child(Some(&overlay));
     window.present();
 
+    setup_update_check(app, state, &sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&manager, true);
 }
 
@@ -401,10 +402,95 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     let dropdown_for_shortcut = dropdown.clone();
     crate::global_shortcuts::register_toggle(move || dropdown_for_shortcut.toggle());
 
+    setup_update_check(app, state, &dropdown.sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&dropdown.manager, false);
 
     // Present the window off-screen, ready for the first toggle
     dropdown.present_hidden();
+}
+
+/// Check GitHub Releases once on startup and show a discreet sidebar banner if a newer version exists.
+fn setup_update_check(
+    app: &Application,
+    state: &Rc<AppState>,
+    sidebar: &Rc<Sidebar>,
+    persistence: &Rc<StatePersistence>,
+    tray_handle: &TrayHandle,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static CHECK_STARTED: AtomicBool = AtomicBool::new(false);
+
+    if !state.config.borrow().check_for_updates {
+        return;
+    }
+    if CHECK_STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some(repo) = crate::updater::default_update_repo() else {
+        return;
+    };
+
+    let app = app.clone();
+    let sidebar = sidebar.clone();
+    let persistence = persistence.clone();
+    let tray_handle = tray_handle.clone();
+    let quake = state.quake;
+
+    crate::updater::check_for_update_async(repo, env!("CARGO_PKG_VERSION"), move |info| {
+        let can_auto = info.can_auto_install();
+        let version = info.version.clone();
+        let sidebar_for_click = sidebar.clone();
+        let app_for_click = app.clone();
+        let persistence_for_click = persistence.clone();
+        let tray_for_click = tray_handle.clone();
+        let in_progress = Rc::new(Cell::new(false));
+
+        sidebar.show_update_banner(&version, can_auto, move || {
+            if !can_auto {
+                let _ = gio::AppInfo::launch_default_for_uri(
+                    &info.html_url,
+                    None::<&gio::AppLaunchContext>,
+                );
+                sidebar_for_click.hide_update_banner();
+                return;
+            }
+
+            if in_progress.get() {
+                return;
+            }
+            in_progress.set(true);
+
+            let sid = sidebar_for_click.clone();
+            let app_c = app_for_click.clone();
+            let pers = persistence_for_click.clone();
+            let tray = tray_for_click.clone();
+            let busy = in_progress.clone();
+
+            crate::updater::install_update_async(info.clone(), move |progress| match progress {
+                crate::updater::UpdateProgress::Downloading => {
+                    sid.set_update_banner_status("Downloading...", true);
+                }
+                crate::updater::UpdateProgress::Verifying => {
+                    sid.set_update_banner_status("Verifying...", true);
+                }
+                crate::updater::UpdateProgress::Installing => {
+                    sid.set_update_banner_status("Installing...", true);
+                }
+                crate::updater::UpdateProgress::ReadyToRestart(exe_path) => {
+                    sid.set_update_banner_status("Restarting...", true);
+                    crate::updater::schedule_relaunch_on_exit(exe_path, quake);
+                    tray.shutdown();
+                    pers.save_now();
+                    app_c.quit();
+                }
+                crate::updater::UpdateProgress::Failed(err) => {
+                    eprintln!("seemux: auto-update failed: {err}");
+                    busy.set(false);
+                    sid.set_update_banner_status("Update failed — retry", false);
+                }
+            });
+        });
+    });
 }
 
 // --- Shared helpers ---

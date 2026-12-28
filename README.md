@@ -17,6 +17,7 @@ A GTK4 terminal multiplexer for Linux with Claude Code integration, inspired by 
 - **Editor integration** — Ctrl+Click or right-click file:// links to open in neovim with per-terminal socket reuse
 - **Session persistence** — tabs, groups, splits, working directories, sidebar state, and Claude sessions restored on restart; collapsed groups defer terminal spawning until expanded
 - **Tab peek** — tabs with notifications or running commands automatically peek out of collapsed groups
+- **Auto-update** — checks GitHub Releases on launch, notifies via a discreet sidebar banner, and installs with user permission (supports AppImage and tarball installs with SHA-256 verification)
 - **Themes** — Catppuccin Mocha (default) and Dracula
 
 ## Requirements
@@ -229,6 +230,7 @@ dropdown_height_percent = 50      # Dropdown window height (% of screen)
 dropdown_animation_ms = 200       # Dropdown slide animation duration
 sidebar_collapsed = false         # Start with sidebar collapsed
 zoom = 1.0                        # UI & terminal zoom factor (0.5–3.0)
+check_for_updates = true          # Check GitHub Releases on startup
 ```
 
 ## File Locations

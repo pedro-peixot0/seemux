@@ -76,6 +76,8 @@ pub struct Config {
     pub worktree_base_dir: Option<String>,
     #[serde(default = "default_zoom")]
     pub zoom: f64,
+    #[serde(default = "default_check_for_updates")]
+    pub check_for_updates: bool,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -89,6 +91,7 @@ fn default_agent_commands() -> BTreeMap<String, String> {
     ])
 }
 fn default_zoom() -> f64 { DEFAULT_ZOOM }
+fn default_check_for_updates() -> bool { true }
 
 impl Default for Config {
     fn default() -> Self {
@@ -111,6 +114,7 @@ impl Default for Config {
             agent_commands: default_agent_commands(),
             worktree_base_dir: None,
             zoom: default_zoom(),
+            check_for_updates: default_check_for_updates(),
         }
     }
 }
@@ -327,6 +331,7 @@ mod tests {
             ]),
             worktree_base_dir: None,
             zoom: 1.3,
+            check_for_updates: false,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -345,6 +350,7 @@ mod tests {
             Some("wrapper opencode"),
         );
         assert_eq!(parsed.zoom, 1.3);
+        assert!(!parsed.check_for_updates);
     }
 
     #[test]
@@ -366,6 +372,7 @@ mod tests {
             Some("mia launch opencode"),
         );
         assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
+        assert!(parsed.check_for_updates); // default
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod terminal;
 mod theme;
 mod toplevel_monitor;
 mod tray;
+mod updater;
 mod worktree;
 
 use std::cell::RefCell;
@@ -91,5 +92,7 @@ fn main() -> glib::ExitCode {
         .filter(|a| a != "--quake")
         .collect();
 
-    application.run_with_args(&gtk_args)
+    let exit_code = application.run_with_args(&gtk_args);
+    updater::maybe_exec_relaunch();
+    exit_code
 }

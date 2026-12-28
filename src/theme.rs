@@ -510,6 +510,62 @@ list row:selected {{
     letter-spacing: 1px;
 }}
 
+/* Update banner */
+
+.update-banner {{
+    margin: {pad_6} {pad_6} {pad_2};
+    padding: {pad_6} {pad_8};
+    border-radius: {rad_6};
+    background-color: alpha({accent}, 0.12);
+    border: 1px solid alpha({accent}, 0.35);
+}}
+
+.update-banner-title {{
+    color: {text_primary};
+    font-size: {fs_11};
+    font-weight: 600;
+}}
+
+.update-banner-status {{
+    color: {text_secondary};
+    font-size: {fs_10};
+}}
+
+.update-banner-btn {{
+    padding: {pad_2} {pad_8};
+    min-height: {sz_20};
+    border-radius: {rad_4};
+    border: none;
+    background-color: {accent};
+    color: {sidebar_bg};
+    font-size: {fs_10};
+    font-weight: 700;
+}}
+
+.update-banner-btn:hover {{
+    opacity: 0.9;
+}}
+
+.update-banner-btn:disabled {{
+    opacity: 0.55;
+}}
+
+.update-banner-dismiss {{
+    min-width: {sz_16};
+    min-height: {sz_16};
+    padding: 0 {pad_2};
+    border-radius: {rad_4};
+    border: none;
+    background: none;
+    color: {text_muted};
+    font-size: {fs_11};
+}}
+
+.update-banner-dismiss:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
 /* Drag and drop */
 
 .tab-row.dragging {{
@@ -759,5 +815,13 @@ mod tests {
         }
         assert_eq!(tab_color_class(0), "tab-color-0");
         assert_eq!(tab_color_class(TAB_COLOR_COUNT + 2), "tab-color-2");
+    }
+
+    #[test]
+    fn generate_css_includes_update_banner_styles() {
+        let css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
+        assert!(css.contains(".update-banner"));
+        assert!(css.contains(".update-banner-btn"));
+        assert!(css.contains(".update-banner-dismiss"));
     }
 }

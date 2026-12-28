@@ -60,6 +60,15 @@ pub struct Sidebar {
     on_group_visibility_changed: Rc<RefCell<Option<Box<dyn Fn()>>>>,
     #[allow(clippy::type_complexity)]
     on_group_expanded: Rc<RefCell<Option<Box<dyn Fn(&str)>>>>,
+
+    // Discreet update banner shown at the bottom of the expanded sidebar
+    update_banner: GtkBox,
+    update_banner_title: Label,
+    update_banner_status: Label,
+    update_banner_btn: Button,
+    update_banner_active: Rc<Cell<bool>>,
+    #[allow(clippy::type_complexity)]
+    on_update_action: Rc<RefCell<Option<Box<dyn Fn()>>>>,
 }
 
 struct GroupEntry {
@@ -146,8 +155,65 @@ impl Sidebar {
         // Collapsed bar
         let collapsed_bar = CollapsedBar::new(scheme);
 
+        // Discreet update banner (hidden until a newer release is found)
+        let update_banner = GtkBox::new(Orientation::Vertical, 4);
+        update_banner.add_css_class("update-banner");
+        update_banner.set_visible(false);
+
+        let banner_top = GtkBox::new(Orientation::Horizontal, 4);
+        let update_banner_title = Label::new(None);
+        update_banner_title.add_css_class("update-banner-title");
+        update_banner_title.set_xalign(0.0);
+        update_banner_title.set_hexpand(true);
+        update_banner_title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+
+        let dismiss_btn = Button::with_label("×");
+        dismiss_btn.add_css_class("update-banner-dismiss");
+        dismiss_btn.set_tooltip_text(Some("Dismiss"));
+        dismiss_btn.set_can_focus(false);
+
+        banner_top.append(&update_banner_title);
+        banner_top.append(&dismiss_btn);
+
+        let update_banner_status = Label::new(None);
+        update_banner_status.add_css_class("update-banner-status");
+        update_banner_status.set_xalign(0.0);
+        update_banner_status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        update_banner_status.set_visible(false);
+
+        let update_banner_btn = Button::with_label("Update");
+        update_banner_btn.add_css_class("update-banner-btn");
+        update_banner_btn.set_can_focus(false);
+
+        update_banner.append(&banner_top);
+        update_banner.append(&update_banner_status);
+        update_banner.append(&update_banner_btn);
+
+        let update_banner_active = Rc::new(Cell::new(false));
+        #[allow(clippy::type_complexity)]
+        let on_update_action: Rc<RefCell<Option<Box<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+
+        {
+            let banner = update_banner.clone();
+            let active = update_banner_active.clone();
+            dismiss_btn.connect_clicked(move |_| {
+                active.set(false);
+                banner.set_visible(false);
+            });
+        }
+
+        {
+            let cb = on_update_action.clone();
+            update_banner_btn.connect_clicked(move |_| {
+                if let Some(ref callback) = *cb.borrow() {
+                    callback();
+                }
+            });
+        }
+
         container.append(&header_row);
         container.append(&scroll);
+        container.append(&update_banner);
         container.append(&collapsed_bar.container);
 
         #[allow(clippy::type_complexity)]
@@ -177,6 +243,12 @@ impl Sidebar {
             on_collapse_changed: Rc::new(RefCell::new(None)),
             on_group_visibility_changed: Rc::new(RefCell::new(None)),
             on_group_expanded: Rc::new(RefCell::new(None)),
+            update_banner,
+            update_banner_title,
+            update_banner_status,
+            update_banner_btn,
+            update_banner_active,
+            on_update_action,
         };
 
         sidebar.setup_header_drop_target(&sessions_header, DEFAULT_GROUP);
@@ -199,6 +271,40 @@ impl Sidebar {
 
     pub fn set_on_group_expanded<F: Fn(&str) + 'static>(&self, f: F) {
         *self.on_group_expanded.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Show the discreet sidebar update banner for a newer version.
+    pub fn show_update_banner<F: Fn() + 'static>(
+        &self,
+        version: &str,
+        can_auto_install: bool,
+        on_action: F,
+    ) {
+        self.update_banner_title.set_text(&format!("Update v{version}"));
+        self.update_banner_status.set_visible(false);
+        self.update_banner_btn
+            .set_label(if can_auto_install { "Update" } else { "Download" });
+        self.update_banner_btn.set_sensitive(true);
+        *self.on_update_action.borrow_mut() = Some(Box::new(on_action));
+        self.update_banner_active.set(true);
+
+        if !self.collapsed.get() {
+            self.update_banner.set_visible(true);
+        }
+    }
+
+    /// Update the status text and busy state of the sidebar update banner.
+    pub fn set_update_banner_status(&self, text: &str, busy: bool) {
+        self.update_banner_status.set_text(text);
+        self.update_banner_status.set_visible(!text.is_empty());
+        self.update_banner_btn.set_sensitive(!busy);
+    }
+
+    /// Hide and clear the sidebar update banner.
+    pub fn hide_update_banner(&self) {
+        self.update_banner_active.set(false);
+        self.update_banner.set_visible(false);
+        *self.on_update_action.borrow_mut() = None;
     }
 
     pub fn collapsed_bar(&self) -> &CollapsedBar {
@@ -231,11 +337,13 @@ impl Sidebar {
 
             self.header_row.set_visible(false);
             self.scroll.set_visible(false);
+            self.update_banner.set_visible(false);
             self.collapsed_bar.container.set_visible(true);
             self.container.set_width_request(COLLAPSED_WIDTH);
         } else {
             self.header_row.set_visible(true);
             self.scroll.set_visible(true);
+            self.update_banner.set_visible(self.update_banner_active.get());
             self.collapsed_bar.container.set_visible(false);
             self.container.set_width_request(EXPANDED_MIN_WIDTH);
         }
