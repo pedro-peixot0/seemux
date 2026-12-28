@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.4.0 (2026-12-28)
+
+### Features
+
+- **session**: Persist and restore the full multi-session split screen layout (tree topology, divider ratios, slot colors, and focused pane) in `sessions.json` across restarts, and automatically ensure resumed Claude Code project directories have `hasTrustDialogAccepted: true` in `~/.claude.json` (`auto_trust_resumed_claude_dirs = true`)
+  ([`d799d60`](https://github.com/pedro-peixot0/seemux/commit/d799d60))
+
+
 ## v2.3.0 (2026-12-28)
 
 ### Features
