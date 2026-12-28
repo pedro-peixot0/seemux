@@ -2,6 +2,21 @@
 
 <!-- version list -->
 
+## v2.3.0 (2026-12-28)
+
+### Features
+
+- **split**: Allocate 8-color palette dynamically only while multi-session split view is active (zero collisions, stable slot inheritance, immediate release on exit), add IDE-style drag-and-drop drop zones for sidebar tabs and split headers (split/move/swap/replace without killing VTE terminals), `Ctrl+Shift+Click` vertical split, header rotate button (`Ctrl+Shift+L`), and layout presets (`Ctrl+Shift+P` / header menu)
+  ([`c3d4275`](https://github.com/pedro-peixot0/seemux/commit/c3d4275))
+- **worktree**: Support direct checkout of existing local/remote branches via filterable branch picker
+  ([`f94f315`](https://github.com/pedro-peixot0/seemux/commit/f94f315))
+
+### Documentation
+
+- Overhaul README with v2 hero screenshot, update changelog, and switch workflows to `main`
+  ([`4e5435e`](https://github.com/pedro-peixot0/seemux/commit/4e5435e))
+
+
 ## v2.2.0 (2026-12-28)
 
 ### Features
