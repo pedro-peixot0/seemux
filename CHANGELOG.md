@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.4.1 (2026-12-28)
+
+### Bug Fixes
+
+- **session**: Preserve each terminal pane's live `/proc/<pid>/cwd` across restarts (even without shell OSC 7), seed `session_cwds` on tab/pane creation, set `PWD` to the pane's working directory on spawn, capture `cwd` from Claude lifecycle hooks, and automatically recover missing/home CWDs from Claude Code session transcripts (`~/.claude/projects/*/<session_id>.jsonl`) or group working directories so resumed sessions launch in the real repository root instead of `$HOME`
+  ([`674564f`](https://github.com/pedro-peixot0/seemux/commit/674564f))
+
+
 ## v2.4.0 (2026-12-28)
 
 ### Features
