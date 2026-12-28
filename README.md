@@ -21,20 +21,24 @@ A GTK4 terminal multiplexer for Linux with Claude Code integration, inspired by 
 
 ## Requirements
 
-**Supported distros (runtime & build):** Ubuntu 24.04+, Debian 13+ (trixie), Fedora 40+, Arch Linux, or any Linux distribution providing:
-
-- GTK4 (`4.12+`)
-- VTE4 (`0.76+`)
-- `libdbus-1`
-- `socat` (optional, required for Claude Code hook notifications)
-
-> **Note:** Older LTS distributions such as Ubuntu 22.04 and Debian 12 do not ship GTK 4.12+ or VTE 0.76+ (`libvte-2.91-gtk4`) and cannot build or run seemux natively.
+- **Portable AppImage (`*.AppImage`):** Works on **Ubuntu 22.04+, Debian 12+, Fedora, Arch**, and most Linux x86_64 distributions. Bundles GTK4, VTE4, `gtk4-layer-shell`, and `glibc` with no sandbox (your host shell, CLI tools, and `$PATH` work directly).
+- **Native tarball (`*.tar.gz`) / building from source:** Requires **Ubuntu 24.04+, Debian 13+ (trixie), Fedora 40+, Arch Linux**, or another distro providing GTK4 (`4.12+`), VTE4 (`0.76+`), and `libdbus-1`.
+- `socat` (optional, required for Claude Code hook notifications).
 
 ## Install
 
-### Pre-built binary (recommended, Linux x86_64)
+### Portable AppImage (recommended for Ubuntu 22.04 / Debian 12 / any Linux x86_64)
 
-Download the latest `v2.*` tarball from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), extract it, and run the bundled installer:
+Download `seemux-v2.x.y-linux-x86_64.AppImage` from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), make it executable, and run it:
+
+```bash
+chmod +x seemux-v2.x.y-linux-x86_64.AppImage
+./seemux-v2.x.y-linux-x86_64.AppImage
+```
+
+### Native tarball (smaller download for Ubuntu 24.04+ / Debian 13+ / Fedora 40+ / Arch)
+
+Download `seemux-v2.x.y-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), extract it, and run the bundled installer:
 
 ```bash
 tar -xzf seemux-v2.x.y-linux-x86_64.tar.gz

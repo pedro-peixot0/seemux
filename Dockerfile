@@ -14,8 +14,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgirepository1.0-dev \
     libdbus-1-dev \
     zstd \
+    patchelf \
+    file \
+    strace \
+    xvfb \
+    xauth \
     git \
     curl \
+    wget \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
