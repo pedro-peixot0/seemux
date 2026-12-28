@@ -1,6 +1,6 @@
 {
   "name": "seemux",
-  "owner": { "name": "asermax" },
+  "owner": { "name": "pedro-peixot0" },
   "plugins": [
     {
       "name": "seemux-hooks",

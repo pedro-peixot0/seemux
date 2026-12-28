@@ -1,19 +1,19 @@
 # seemux-hooks
 
-Claude Code plugin that connects Claude sessions to the [seemux](https://github.com/asermax/seemux) terminal multiplexer.
+Claude Code plugin that connects Claude sessions to the [seemux](https://github.com/pedro-peixot0/seemux) terminal multiplexer.
 
 When installed, Claude Code lifecycle events (session start, stop, notifications, tool use, etc.) are sent to seemux via Unix socket, enabling real-time status indicators and notification badges on your terminal tabs.
 
 ## Requirements
 
-- [seemux](https://github.com/asermax/seemux) running as your terminal
+- [seemux](https://github.com/pedro-peixot0/seemux) running as your terminal
 - `socat` installed (used to send messages to the Unix socket)
 
 ## Install
 
 ```bash
 # Add the seemux marketplace
-claude /plugins marketplace add github asermax/seemux
+claude /plugins marketplace add github pedro-peixot0/seemux
 
 # Install the plugin
 claude /plugins install seemux-hooks

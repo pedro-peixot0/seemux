@@ -21,18 +21,71 @@ A GTK4 terminal multiplexer for Linux with Claude Code integration, inspired by 
 
 ## Requirements
 
-- GTK4 (4.12+)
-- VTE4 (0.76+)
-- Rust 2024 edition
-- `socat` (for Claude Code hook communication)
+**Supported distros (runtime & build):** Ubuntu 24.04+, Debian 13+ (trixie), Fedora 40+, Arch Linux, or any Linux distribution providing:
+
+- GTK4 (`4.12+`)
+- VTE4 (`0.76+`)
+- `libdbus-1`
+- `socat` (optional, required for Claude Code hook notifications)
+
+> **Note:** Older LTS distributions such as Ubuntu 22.04 and Debian 12 do not ship GTK 4.12+ or VTE 0.76+ (`libvte-2.91-gtk4`) and cannot build or run seemux natively.
 
 ## Install
+
+### Pre-built binary (recommended, Linux x86_64)
+
+Download the latest `v2.*` tarball from [GitHub Releases](https://github.com/pedro-peixot0/seemux/releases), extract it, and run the bundled installer:
+
+```bash
+tar -xzf seemux-v2.x.y-linux-x86_64.tar.gz
+cd seemux-v2.x.y-linux-x86_64
+./install.sh
+```
+
+`install.sh` installs `seemux`, `seemux-tmux-shim`, the bundled `libgtk4-layer-shell.so.0` (resolved automatically via `$ORIGIN/../lib`), desktop entry, and icons into `~/.local` (override with `PREFIX=/path/to/prefix ./install.sh`).
+
+### Build from source
+
+Requires **Rust 1.85+** (edition 2024) on Ubuntu 24.04+ / Debian 13+ (or equivalent).
+
+1. Install system dependencies (Ubuntu 24.04 / Debian 13+):
+
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential \
+  pkg-config \
+  libgtk-4-dev \
+  libvte-2.91-gtk4-dev \
+  libdbus-1-dev \
+  libwayland-dev \
+  wayland-protocols \
+  libgirepository1.0-dev \
+  meson \
+  ninja-build \
+  git \
+  socat
+```
+
+2. Build and install `gtk4-layer-shell` (not packaged in Ubuntu 24.04 apt — Ubuntu's `libgtk-layer-shell-dev` is GTK3 only; on Arch/Fedora/Debian 13+ you can install your distro's `gtk4-layer-shell` dev package instead):
+
+```bash
+git clone --depth 1 --branch v1.3.0 https://github.com/wmww/gtk4-layer-shell.git /tmp/gtk4-layer-shell
+meson setup /tmp/gtk4-layer-shell/build /tmp/gtk4-layer-shell \
+  -Dexamples=false -Ddocs=false -Dtests=false -Dintrospection=false -Dvapi=false
+ninja -C /tmp/gtk4-layer-shell/build
+sudo ninja -C /tmp/gtk4-layer-shell/build install
+sudo ldconfig
+rm -rf /tmp/gtk4-layer-shell
+```
+
+3. Build seemux:
 
 ```bash
 cargo build --release
 ```
 
-The binary will be at `target/release/seemux`.
+The binaries will be at `target/release/seemux` and `target/release/seemux-tmux-shim`.
 
 ## Usage
 
@@ -49,7 +102,7 @@ Seemux includes a Claude Code plugin that sends session lifecycle events to seem
 
 ```bash
 # Add the seemux plugin marketplace
-claude /plugins marketplace add github asermax/seemux
+claude /plugins marketplace add github pedro-peixot0/seemux
 
 # Install the hooks plugin
 claude /plugins install seemux-hooks
