@@ -219,6 +219,13 @@ impl TabRow {
             self.container.remove_css_class("split-visible");
         }
     }
+    pub fn set_color_index(&self, color_index: usize) {
+        for i in 0..crate::theme::TAB_COLOR_COUNT {
+            self.container.remove_css_class(&crate::theme::tab_color_class(i));
+        }
+        self.container
+            .add_css_class(&crate::theme::tab_color_class(color_index));
+    }
     pub fn is_active(&self) -> bool {
         self.container.has_css_class("active")
     }

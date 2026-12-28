@@ -723,6 +723,7 @@ impl Sidebar {
 
     pub fn add_tab(&self, session: &Session, after: Option<&str>) {
         let tab_row = TabRow::new(&session.id, &session.title);
+        tab_row.set_color_index(session.color_index);
         let default_list_end = self.default_list.clone();
         let group_widgets_end = self.group_widgets.clone();
         let on_drag_end: Rc<dyn Fn()> = Rc::new(move || {
