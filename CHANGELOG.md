@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## v2.11.0 (2026-12-29)
+
+### Features
+
+- **settings**: Add a global `default_startup_command` setting in **Settings → General** (applied live to new tabs in the default `Sessions` group and any named group without an override, while never affecting restored sessions) and update the **New Group** and **Set Startup Command** dialogs so individual groups can inherit the global default, set a custom command, or explicitly disable it for plain shells
+  ([`6ee85e0`](https://github.com/pedro-peixot0/seemux/commit/6ee85e0))
+- **voice**: Replace the manual BCP-47 language text field in **Settings → Voice** with a multi-select language dropdown (17 presets with readable names + **Auto-detect** clear button) pre-selecting `Portuguese (Brazil) (pt-BR)` and `English (US) (en-US)` by default
+  ([`6ee85e0`](https://github.com/pedro-peixot0/seemux/commit/6ee85e0))
+- **notifications**: Add optional notification sounds (disabled by default) in **Settings → General** with a dropdown of 5 pure-Rust synthesized presets (`Soft Chime`, `Glass Ping`, `Subtle Pop`, `Terminal Bell`, `Double Ding`), an inline **▶ Test** preview button, and non-blocking debounced playback via `pw-play` / `paplay` / `aplay`
+  ([`6ee85e0`](https://github.com/pedro-peixot0/seemux/commit/6ee85e0))
+
+
 ## v2.10.0 (2026-12-29)
 
 ### Features
