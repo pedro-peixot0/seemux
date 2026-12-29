@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "seemux"
-version = "2.8.0"
+version = "2.9.0"
 dependencies = [
  "ashpd",
  "base64",

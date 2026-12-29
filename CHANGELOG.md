@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v2.9.0 (2026-12-29)
+
+### Features
+
+- **settings**: Add a unified tabbed **Settings** overlay (**General**, **Voice**, **AI Agents**) accessible on demand from a new left-sidebar bottom gear button (`Settings`, with a subtle update badge dot when an installed skill has a newer bundled version), `Ctrl+,`, and the terminal context menu (`Settings…`), replacing the automatic startup popup; apply theme (`Catppuccin Mocha` / `Dracula`), font family/size, editor override, `voice.enabled` visibility, and `seemux-tmux-shim` changes live without restarting terminals
+  ([`692d7f4`](https://github.com/pedro-peixot0/seemux/commit/692d7f4))
+- **voice**: Add an inline **Test Key** validation button inside Settings → Voice to verify Gemini API key access against `gemini-transcribe-live-1` with immediate status feedback, plus a guidance tip for switching away from corporate Google Workspace accounts in Google AI Studio
+  ([`692d7f4`](https://github.com/pedro-peixot0/seemux/commit/692d7f4))
+
+### Bug Fixes
+
+- **voice**: Fix PipeWire 1.0.x (`Ubuntu 24.04` / `Linux Mint 22`) microphone capture failing silently because `pw-record` rejected `--raw` by probing `pw-record --help` for `--raw` support (PipeWire 1.2+ vs 1.0.x), sanitizing AppImage `LD_LIBRARY_PATH` overrides when spawning host audio tools, capturing recorder `stderr`, and automatically falling back across `pw-record` → `parecord` → `arecord`
+  ([`692d7f4`](https://github.com/pedro-peixot0/seemux/commit/692d7f4))
+- **voice**: Surface microphone backend exits (`Disconnected`), silent/muted microphones, empty transcripts, WebSocket finalization errors, and unexpected worker disconnects as clear highlighted error banners in the voice overlay instead of failing silently
+  ([`692d7f4`](https://github.com/pedro-peixot0/seemux/commit/692d7f4))
+
+
 ## v2.8.0 (2026-12-29)
 
 ### Features
