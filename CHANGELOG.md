@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.8.0 (2026-12-29)
+
+### Features
+
+- **voice**: Add real-time streaming voice-to-text dictation powered by Gemini Live (`gemini-transcribe-live-1`) with `Ctrl+Shift+M` toggle, floating GTK4 live transcript overlay (finalized + italic interim preview, live audio level meter, `Enter` to paste via VTE bracketed paste without auto-submitting, `Esc` to cancel), sidebar microphone header button, Linux audio capture (`pw-record` / `parecord` / `arecord`), automatic project `customVocabulary` extraction from the active terminal's CWD, `SMART` transcription mode with optional second-pass LLM post-processing (`[voice]` in `config.toml`), and secure API key storage in `~/.config/seemux/voice.key` (`0600`) or `$GEMINI_API_KEY`
+  ([`2788811`](https://github.com/pedro-peixot0/seemux/commit/2788811))
+
+
 ## v2.7.0 (2026-12-29)
 
 ### Features
