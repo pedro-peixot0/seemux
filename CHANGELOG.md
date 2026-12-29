@@ -2,6 +2,16 @@
 
 <!-- version list -->
 
+## v2.7.0 (2026-12-29)
+
+### Features
+
+- **groups**: Add persistent per-group `startup_command` (configurable in the New Group overlay and via right-click `Set Startup Command`), automatically fed into newly opened interactive shells (group `+`, `Ctrl+T`, initial group tab, and new worktree tabs) without affecting restored sessions, plus a `New Plain Shell` context menu escape hatch
+  ([`ba395e7`](https://github.com/pedro-peixot0/seemux/commit/ba395e7))
+- **sidebar**: Add dynamic `Open Folder` (via native XDG/GIO) and `Open in <Editor>` context menu actions to both named groups and individual tabs (resolving each tab's live CWD or Git worktree), respecting optional `editor` in `config.toml` or auto-detecting installed graphical editors (`VS Code`, `Cursor`, `Zed`, `VSCodium`, `Antigravity`, `Sublime Text`, JetBrains) on `$PATH`
+  ([`ba395e7`](https://github.com/pedro-peixot0/seemux/commit/ba395e7))
+
+
 ## v2.6.0 (2026-12-29)
 
 ### Features
