@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## v2.12.0 (2026-12-29)
+
+### Features
+
+- **terminal**: Add drag-and-drop support for local files and images onto any terminal pane (`gdk::FileList` / `gio::File`), displaying a subtle `.terminal-pane--file-drop` highlight on hover, focusing the target pane, and pasting shell-quoted paths via bracketed paste without interfering with internal split drag-and-drop
+  ([`7ed2c0b`](https://github.com/pedro-peixot0/seemux/commit/7ed2c0b))
+- **session**: Add Undo Close Tab (`Ctrl+Shift+T`) backed by a bounded LIFO history of closed sessions (restoring live CWDs, splits, custom titles, groups, valid Git worktrees, and automatic agent resume), and remap New Tab to `Ctrl+T` (browser-style) across both main and Quake dropdown windows
+  ([`2af748c`](https://github.com/pedro-peixot0/seemux/commit/2af748c))
+- **session**: Add first-class auto-resume for **Codex CLI** (`codex resume <id>` / `codex resume --last`) and **Gemini CLI** (`gemini --resume <id>` / `gemini --resume latest`) with direct and Node/Bun/Deno wrapper detection, non-interactive command filtering, preserved CLI flags, `[agent_commands]` override support, and session ID recovery from open file descriptors and local session stores (`~/.codex/sessions` and `~/.gemini/tmp`)
+  ([`2af748c`](https://github.com/pedro-peixot0/seemux/commit/2af748c))
+
+
 ## v2.11.0 (2026-12-29)
 
 ### Features
