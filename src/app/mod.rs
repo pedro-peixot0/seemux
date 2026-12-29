@@ -156,6 +156,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
 
     // Keyboard shortcuts
     let on_new_tab = make_new_tab_action(&manager, &sidebar, &notification_store);
+    let on_undo_close_tab = make_undo_close_tab_action(&manager, &sidebar, &notification_store);
 
     let window_ref = window.clone();
     let create_group_key = create_group.clone();
@@ -185,6 +186,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         &search_bar,
         &voice_bar,
         on_new_tab,
+        on_undo_close_tab,
         open_settings,
         extra_handler,
     );
@@ -361,6 +363,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     // Keyboard shortcuts
     let on_new_tab = make_new_tab_action(&dropdown.manager, &dropdown.sidebar, &dropdown.notification_store);
+    let on_undo_close_tab = make_undo_close_tab_action(&dropdown.manager, &dropdown.sidebar, &dropdown.notification_store);
 
     #[allow(clippy::type_complexity)]
     let extra_handler: Option<Rc<dyn Fn(Key, bool, bool) -> Option<glib::Propagation>>> = {
@@ -385,6 +388,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &search_bar,
         &voice_bar,
         on_new_tab,
+        on_undo_close_tab,
         open_settings,
         extra_handler,
     );
@@ -967,6 +971,65 @@ fn make_new_tab_action(
         wire_tab_lifecycle(&sidebar, &mgr, &notif, &id);
         if let Some(cmd) = sidebar.effective_group_startup_command(&group_id) {
             schedule_startup_command(&mgr, &id, cmd);
+        }
+    })
+}
+
+/// Build the closure for keyboard shortcut Ctrl+Shift+T that reopens the most
+/// recently closed session tab (restoring CWD, splits, custom title, valid worktree,
+/// and agent auto-resume).
+fn make_undo_close_tab_action(
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+    notification_store: &Rc<RefCell<NotificationStore>>,
+) -> Rc<dyn Fn()> {
+    let mgr = manager.clone();
+    let sidebar = sidebar.clone();
+    let notif = notification_store.clone();
+
+    Rc::new(move || {
+        let Some(saved) = mgr.borrow_mut().pop_closed_session() else {
+            return;
+        };
+
+        let target_group = if !saved.group_id.is_empty()
+            && (saved.group_id == crate::session::DEFAULT_GROUP
+                || sidebar.find_group_name(&saved.group_id).is_some())
+        {
+            saved.group_id.clone()
+        } else {
+            crate::session::DEFAULT_GROUP.to_string()
+        };
+
+        if target_group != crate::session::DEFAULT_GROUP && sidebar.is_group_collapsed(&target_group) {
+            sidebar.expand_group(&target_group);
+        }
+
+        let id = mgr.borrow_mut().restore_session_with_splits(
+            &saved.title,
+            saved.custom_title.as_deref(),
+            &target_group,
+            &saved.split_tree,
+            saved.session_type,
+            saved.agent_session_id.as_deref(),
+            saved.agent_binary.as_deref(),
+            saved.agent_provider.as_deref(),
+            &saved.agent_args,
+            saved.agent_continue,
+        );
+
+        if let Some(wt) = saved.worktree
+            && std::path::Path::new(&wt.path).is_dir()
+        {
+            mgr.borrow_mut().set_session_worktree(&id, Some(wt));
+        }
+
+        wire_tab_lifecycle(&sidebar, &mgr, &notif, &id);
+        mgr.borrow().spawn_restored_panes(&id);
+        refocus_terminal(&mgr);
+
+        if let Some(pending) = mgr.borrow_mut().take_pending_resume_for_session(&id) {
+            schedule_agent_resumes(&mgr, vec![pending], true);
         }
     })
 }

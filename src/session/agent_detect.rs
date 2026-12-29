@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 /// Metadata about a coding agent detected running inside a terminal pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +14,13 @@ pub struct DetectedAgent {
     pub args: Vec<String>,
     pub session_id: Option<String>,
     pub continue_last: bool,
+}
+
+/// Returns `true` for coding agent providers that are detected via live foreground
+/// process inspection rather than lifecycle hooks (so exiting back to the shell
+/// clears their saved resume state).
+pub fn is_foreground_detected_provider(provider: &str) -> bool {
+    matches!(provider, "opencode" | "codex" | "gemini")
 }
 
 /// Detect the agent provider and normalized binary name from `argv[0]`.
@@ -36,12 +46,170 @@ pub fn detect_provider_from_argv0(
     match lower.as_str() {
         "opencode" => Some(("opencode".to_string(), basename.to_string())),
         "pi" => Some(("pi".to_string(), basename.to_string())),
+        "codex" => Some(("codex".to_string(), basename.to_string())),
+        "gemini" => Some(("gemini".to_string(), basename.to_string())),
         _ => None,
     }
 }
 
+/// Detect the agent provider, normalized launch binary, and raw CLI arguments from a
+/// full `/proc/<pid>/cmdline` slice.
+///
+/// Handles both direct binaries (e.g. `codex`, `gemini`, `claude`) and Node/Bun/Deno
+/// wrapper scripts (e.g. `node /usr/local/bin/gemini --model ...` or
+/// `node .../node_modules/@openai/codex/bin/codex.js`).
+pub fn detect_provider_from_cmdline<'a>(
+    cmdline: &'a [String],
+    claude_aliases: &[String],
+) -> Option<(String, String, &'a [String])> {
+    let argv0 = cmdline.first()?;
+    if let Some((provider, binary)) = detect_provider_from_argv0(argv0, claude_aliases) {
+        return Some((provider, binary, &cmdline[1..]));
+    }
+
+    let runtime_base = Path::new(argv0.trim())
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if !matches!(runtime_base.as_str(), "node" | "nodejs" | "bun" | "deno") {
+        return None;
+    }
+
+    // Locate the first script argument after optional runtime flags (e.g. `--no-warnings`).
+    let mut idx = 1;
+    while idx < cmdline.len() {
+        let tok = cmdline[idx].as_str();
+        if tok == "--" {
+            idx += 1;
+            break;
+        }
+        if tok.starts_with('-') {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+
+    let script = cmdline.get(idx)?;
+    let script_lower = script.to_ascii_lowercase();
+    let script_base = Path::new(script)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let script_stem = script_base
+        .strip_suffix(".mjs")
+        .or_else(|| script_base.strip_suffix(".cjs"))
+        .or_else(|| script_base.strip_suffix(".js"))
+        .unwrap_or(&script_base);
+
+    let rest = &cmdline[idx + 1..];
+
+    if script_stem == "gemini" || script_lower.contains("/gemini-cli/") {
+        return Some(("gemini".to_string(), "gemini".to_string(), rest));
+    }
+    if script_stem == "codex" || script_lower.contains("/@openai/codex/") {
+        return Some(("codex".to_string(), "codex".to_string(), rest));
+    }
+    if script_stem == "opencode" {
+        return Some(("opencode".to_string(), "opencode".to_string(), rest));
+    }
+    if claude_aliases.iter().any(|a| a.to_ascii_lowercase() == script_stem)
+        || script_lower.contains("/@anthropic-ai/claude-code/")
+    {
+        return Some(("claude".to_string(), "claude".to_string(), rest));
+    }
+
+    None
+}
+
+/// Returns `true` when `raw_args` represent a one-shot/non-interactive CLI invocation
+/// (e.g. `codex exec`, `codex --version`, `gemini -p "..."`) that should not be
+/// auto-resumed as an interactive session.
+pub fn is_non_interactive_agent_invocation(provider: &str, raw_args: &[String]) -> bool {
+    match provider {
+        "codex" => {
+            let mut i = 0;
+            while i < raw_args.len() {
+                let arg = raw_args[i].as_str();
+                if matches!(arg, "-h" | "--help" | "-V" | "--version") {
+                    return true;
+                }
+                if arg == "--" {
+                    break;
+                }
+                // Skip known value-taking top-level flags before checking the subcommand
+                if matches!(
+                    arg,
+                    "-m" | "--model"
+                        | "-c"
+                        | "--config"
+                        | "-s"
+                        | "--sandbox"
+                        | "-a"
+                        | "--ask-for-approval"
+                        | "-i"
+                        | "--image"
+                        | "-C"
+                        | "--cd"
+                        | "-p"
+                        | "--profile"
+                        | "--local-provider"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                return matches!(
+                    arg,
+                    "exec"
+                        | "e"
+                        | "review"
+                        | "login"
+                        | "logout"
+                        | "completion"
+                        | "mcp"
+                        | "mcp-server"
+                        | "app-server"
+                        | "doctor"
+                        | "update"
+                        | "archive"
+                        | "delete"
+                        | "apply"
+                        | "a"
+                        | "cloud"
+                        | "debug"
+                        | "features"
+                        | "sandbox"
+                );
+            }
+            false
+        }
+        "gemini" => raw_args.iter().any(|arg| {
+            matches!(
+                arg.as_str(),
+                "-p" | "--prompt" | "-h" | "--help" | "-v" | "--version"
+            ) || arg.starts_with("--prompt=")
+                || arg.starts_with("-p=")
+        }),
+        _ => false,
+    }
+}
+
+fn is_gemini_ephemeral_resume_target(val: &str) -> bool {
+    val.is_empty()
+        || val.eq_ignore_ascii_case("latest")
+        || val.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Split raw CLI args (excluding `argv[0]`) into:
-/// - an optional explicit session/resume ID (from `--resume`/`-r` or `--session`/`-s`), and
+/// - an optional explicit session/resume ID (from `--resume`/`-r`, `--session`/`-s`,
+///   or `codex resume <id>`), and
 /// - user flags to preserve across restarts (stripping resume/session/continue flags so
 ///   they are never duplicated on resume).
 pub fn extract_resume_and_user_args(
@@ -54,6 +222,55 @@ pub fn extract_resume_and_user_args(
 
     while i < raw_args.len() {
         let arg = raw_args[i].as_str();
+
+        if provider == "codex" {
+            if arg == "resume" {
+                if let Some(val) = raw_args.get(i + 1)
+                    && !val.starts_with('-')
+                {
+                    if !val.is_empty() {
+                        session_id = Some(val.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if matches!(arg, "--last" | "--all" | "--fork" | "--include-non-interactive") {
+                i += 1;
+                continue;
+            }
+            kept.push(raw_args[i].clone());
+            i += 1;
+            continue;
+        }
+
+        if provider == "gemini" {
+            if matches!(arg, "--resume" | "-r") {
+                if let Some(val) = raw_args.get(i + 1)
+                    && !val.starts_with('-')
+                {
+                    if !is_gemini_ephemeral_resume_target(val) {
+                        session_id = Some(val.clone());
+                    }
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--resume=").or_else(|| arg.strip_prefix("-r=")) {
+                if !is_gemini_ephemeral_resume_target(val) {
+                    session_id = Some(val.to_string());
+                }
+                i += 1;
+                continue;
+            }
+            kept.push(raw_args[i].clone());
+            i += 1;
+            continue;
+        }
 
         // Check flags that take a session ID value
         let is_claude_resume = provider == "claude" && matches!(arg, "--resume" | "-r");
@@ -129,7 +346,7 @@ pub fn shell_quote_arg(arg: &str) -> String {
 /// 1. `agent_commands[provider]` (from `config.toml`, trimmed, non-empty) — emitted verbatim
 ///    so wrapper invocations like `"wrapper claude"` work as written.
 /// 2. `agent_binary` (if non-empty), shell-quoted.
-/// 3. Provider default (`"claude"`, `"opencode"`, `"pi"`).
+/// 3. Provider default (`"claude"`, `"opencode"`, `"pi"`, `"codex"`, `"gemini"`).
 pub fn format_resume_command(
     provider: &str,
     binary: Option<&str>,
@@ -141,6 +358,8 @@ pub fn format_resume_command(
     let default_bin = match provider {
         "opencode" => "opencode",
         "pi" => "pi",
+        "codex" => "codex",
+        "gemini" => "gemini",
         _ => "claude",
     };
 
@@ -158,6 +377,10 @@ pub fn format_resume_command(
         ("opencode", Some(id), _) if !id.is_empty() => format!("--session {}", shell_quote_arg(id)),
         ("opencode", _, true) => "--continue".to_string(),
         ("pi", Some(id), _) if !id.is_empty() => format!("--session {}", shell_quote_arg(id)),
+        ("codex", Some(id), _) if !id.is_empty() => format!("resume {}", shell_quote_arg(id)),
+        ("codex", _, true) => "resume --last".to_string(),
+        ("gemini", Some(id), _) if !id.is_empty() => format!("--resume {}", shell_quote_arg(id)),
+        ("gemini", _, true) => "--resume latest".to_string(),
         (_, Some(id), _) if !id.is_empty() => format!("--resume {}", shell_quote_arg(id)),
         _ => return None,
     };
@@ -538,8 +761,226 @@ pub fn resolve_opencode_session_from_tabs_json(
     parsed_tabs.last().map(|(id, _)| (*id).to_string())
 }
 
-/// Detect whether a known coding agent (`claude`, `opencode`, `pi`) is currently running
-/// in the foreground of a terminal tab.
+fn normalize_cwd_for_match(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() && raw.trim().starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn cwd_variants(cwd: &str) -> Vec<String> {
+    let mut variants = Vec::new();
+    let norm = normalize_cwd_for_match(cwd);
+    if !norm.is_empty() {
+        variants.push(norm.clone());
+    }
+    if let Ok(canon) = fs::canonicalize(&norm) {
+        let canon_norm = normalize_cwd_for_match(&canon.to_string_lossy());
+        if !canon_norm.is_empty() && !variants.contains(&canon_norm) {
+            variants.push(canon_norm);
+        }
+    }
+    variants
+}
+
+fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Read `(session_id, cwd)` from the `session_meta` header line of a Codex rollout JSONL file.
+fn parse_codex_rollout_meta(path: &Path) -> Option<(String, String)> {
+    let file = fs::File::open(path).ok()?;
+    let reader = BufReader::new(file);
+    for line in reader.lines().take(5).flatten() {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if val.get("type").and_then(|v| v.as_str()) != Some("session_meta") {
+            continue;
+        }
+        let payload = val.get("payload")?;
+        let id = payload.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+        let cwd = payload.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
+        return Some((id.to_string(), normalize_cwd_for_match(cwd)));
+    }
+    None
+}
+
+fn collect_codex_rollouts(dir: &Path, depth: u8, out: &mut Vec<(SystemTime, PathBuf)>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_codex_rollouts(&path, depth - 1, out);
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("rollout-")
+            && name.ends_with(".jsonl")
+        {
+            let mtime = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            out.push((mtime, path));
+        }
+    }
+}
+
+/// Resolve the most recently active Codex CLI session ID for `cwd` under `sessions_dir`
+/// (typically `~/.codex/sessions` or `$CODEX_HOME/sessions`).
+pub fn resolve_codex_session_from_dir(sessions_dir: &Path, cwd: &str) -> Option<String> {
+    if !sessions_dir.is_dir() {
+        return None;
+    }
+    let targets = cwd_variants(cwd);
+    if targets.is_empty() {
+        return None;
+    }
+
+    let mut files = Vec::new();
+    collect_codex_rollouts(sessions_dir, 4, &mut files);
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    for (_, path) in files.into_iter().take(40) {
+        if let Some((id, meta_cwd)) = parse_codex_rollout_meta(&path)
+            && targets.iter().any(|t| t == &meta_cwd)
+        {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Extract `sessionId` from a Gemini CLI chat transcript (`session-*.jsonl` or legacy `session-*.json`).
+fn parse_gemini_session_id(path: &Path) -> Option<String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("jsonl") {
+        let file = fs::File::open(path).ok()?;
+        let reader = BufReader::new(file);
+        for line in reader.lines().take(5).flatten() {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if let Some(id) = val.get("sessionId").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                return Some(id.to_string());
+            }
+        }
+        return None;
+    }
+
+    let content = fs::read_to_string(path).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&content).ok()?;
+    val.get("sessionId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Resolve the most recently active Gemini CLI session ID for `cwd` under `gemini_dir`
+/// (typically `~/.gemini` or `$GEMINI_CLI_HOME/.gemini`).
+///
+/// Supports all Gemini CLI project-bucket schemes:
+/// 1. `projects.json` registry (`{"projects": {"<abs_cwd>": "<slug>"}}`),
+/// 2. legacy SHA-256 directory `tmp/<sha256(cwd)>/chats/`,
+/// 3. `.project_root` marker files inside `tmp/<slug>/`.
+pub fn resolve_gemini_session_from_dir(gemini_dir: &Path, cwd: &str) -> Option<String> {
+    let tmp_dir = gemini_dir.join("tmp");
+    if !tmp_dir.is_dir() {
+        return None;
+    }
+
+    let targets = cwd_variants(cwd);
+    if targets.is_empty() {
+        return None;
+    }
+
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+
+    // 1. projects.json registry
+    if let Ok(raw) = fs::read_to_string(gemini_dir.join("projects.json"))
+        && let Ok(root) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(map) = root.get("projects").and_then(|v| v.as_object())
+    {
+        for (proj_path, dir_name) in map {
+            let norm_key = normalize_cwd_for_match(proj_path);
+            if targets.iter().any(|t| t == &norm_key)
+                && let Some(slug) = dir_name.as_str().filter(|s| !s.is_empty())
+            {
+                let bucket = tmp_dir.join(slug);
+                if bucket.is_dir() && !candidate_dirs.contains(&bucket) {
+                    candidate_dirs.push(bucket);
+                }
+            }
+        }
+    }
+
+    // 2. Legacy SHA-256 project hash bucket
+    for target in &targets {
+        let bucket = tmp_dir.join(sha256_hex(target));
+        if bucket.is_dir() && !candidate_dirs.contains(&bucket) {
+            candidate_dirs.push(bucket);
+        }
+    }
+
+    // 3. `.project_root` marker scan inside `tmp/*`
+    if let Ok(entries) = fs::read_dir(&tmp_dir) {
+        for entry in entries.flatten() {
+            let bucket = entry.path();
+            if !bucket.is_dir() || candidate_dirs.contains(&bucket) {
+                continue;
+            }
+            if let Ok(marker) = fs::read_to_string(bucket.join(".project_root")) {
+                let norm_marker = normalize_cwd_for_match(&marker);
+                if targets.iter().any(|t| t == &norm_marker) {
+                    candidate_dirs.push(bucket);
+                }
+            }
+        }
+    }
+
+    let mut chat_files: Vec<(SystemTime, PathBuf)> = Vec::new();
+    for bucket in candidate_dirs {
+        let chats_dir = bucket.join("chats");
+        let Ok(entries) = fs::read_dir(&chats_dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name.starts_with("session-") && (name.ends_with(".jsonl") || name.ends_with(".json")) {
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                chat_files.push((mtime, path));
+            }
+        }
+    }
+
+    chat_files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, path) in chat_files.into_iter().take(20) {
+        if let Some(id) = parse_gemini_session_id(&path) {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// Detect whether a known coding agent (`claude`, `opencode`, `pi`, `codex`, `gemini`)
+/// is currently running in the foreground of a terminal tab.
 #[cfg(target_os = "linux")]
 pub fn detect_foreground_agent(
     fg_pid: u32,
@@ -555,13 +996,18 @@ pub fn detect_foreground_agent(
 
     for pid in candidates {
         let Some(cmdline) = read_proc_cmdline(pid) else { continue };
-        let Some(argv0) = cmdline.first() else { continue };
-        let Some((provider, binary)) = detect_provider_from_argv0(argv0, claude_aliases) else {
+        let Some((provider, binary, raw_args)) =
+            detect_provider_from_cmdline(&cmdline, claude_aliases)
+        else {
             continue;
         };
 
+        if is_non_interactive_agent_invocation(&provider, raw_args) {
+            return None;
+        }
+
         let (cmdline_session_id, user_args) =
-            extract_resume_and_user_args(&provider, &cmdline[1..]);
+            extract_resume_and_user_args(&provider, raw_args);
 
         if provider == "opencode" {
             let tabs_session = resolve_opencode_session_from_proc(pid, window_title);
@@ -579,6 +1025,34 @@ pub fn detect_foreground_agent(
                 (None, Some(from_cmd)) => Some(from_cmd),
                 (None, None) => None,
             };
+            let continue_last = session_id.is_none();
+
+            return Some(DetectedAgent {
+                provider,
+                binary,
+                args: user_args,
+                session_id,
+                continue_last,
+            });
+        }
+
+        if provider == "codex" {
+            let disk_session = resolve_codex_session_from_proc(pid);
+            let session_id = disk_session.or(cmdline_session_id);
+            let continue_last = session_id.is_none();
+
+            return Some(DetectedAgent {
+                provider,
+                binary,
+                args: user_args,
+                session_id,
+                continue_last,
+            });
+        }
+
+        if provider == "gemini" {
+            let disk_session = resolve_gemini_session_from_proc(pid);
+            let session_id = disk_session.or(cmdline_session_id);
             let continue_last = session_id.is_none();
 
             return Some(DetectedAgent {
@@ -744,6 +1218,105 @@ fn resolve_opencode_session_from_proc(pid: u32, window_title: Option<&str>) -> O
     let contents = fs::read_to_string(tabs_path).ok()?;
 
     resolve_opencode_session_from_tabs_json(&contents, &cwd_str, window_title)
+}
+
+#[cfg(target_os = "linux")]
+fn open_proc_fd_paths(pid: u32) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return paths;
+    };
+    for entry in entries.flatten() {
+        if let Ok(target) = fs::read_link(entry.path())
+            && target.is_file()
+        {
+            paths.push(target);
+        }
+    }
+    paths
+}
+
+#[cfg(target_os = "linux")]
+fn codex_sessions_dir_for_proc(pid: u32) -> Option<PathBuf> {
+    let env_map = read_proc_env_var(pid, &["CODEX_HOME", "HOME"]);
+    let codex_home = env_map
+        .get("CODEX_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env_map
+                .get("HOME")
+                .filter(|s| !s.is_empty())
+                .map(|h| PathBuf::from(h).join(".codex"))
+        })
+        .or_else(|| dirs::home_dir().map(|h| h.join(".codex")))?;
+
+    Some(codex_home.join("sessions"))
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_codex_session_from_proc(pid: u32) -> Option<String> {
+    // 1. Prefer an actively open rollout file descriptor (exact match even with multiple
+    //    Codex tabs in the same working directory).
+    for path in open_proc_fd_paths(pid) {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("rollout-")
+            && name.ends_with(".jsonl")
+            && let Some((id, _)) = parse_codex_rollout_meta(&path)
+        {
+            return Some(id);
+        }
+    }
+
+    // 2. Fall back to the most recent rollout matching the process's live CWD.
+    let cwd = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    let cwd_str = cwd.to_string_lossy();
+    let sessions_dir = codex_sessions_dir_for_proc(pid)?;
+    resolve_codex_session_from_dir(&sessions_dir, &cwd_str)
+}
+
+#[cfg(target_os = "linux")]
+fn gemini_dir_for_proc(pid: u32) -> Option<PathBuf> {
+    let env_map = read_proc_env_var(pid, &["GEMINI_CLI_HOME", "HOME"]);
+    if let Some(custom_home) = env_map.get("GEMINI_CLI_HOME").filter(|s| !s.is_empty()) {
+        let base = PathBuf::from(custom_home);
+        let nested = base.join(".gemini");
+        if nested.is_dir() {
+            return Some(nested);
+        }
+        return Some(base);
+    }
+
+    env_map
+        .get("HOME")
+        .filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".gemini"))
+        .or_else(|| dirs::home_dir().map(|h| h.join(".gemini")))
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_gemini_session_from_proc(pid: u32) -> Option<String> {
+    // 1. Prefer an actively open chat transcript file descriptor.
+    for path in open_proc_fd_paths(pid) {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.starts_with("session-")
+            && (name.ends_with(".jsonl") || name.ends_with(".json"))
+            && path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                == Some("chats")
+            && let Some(id) = parse_gemini_session_id(&path)
+        {
+            return Some(id);
+        }
+    }
+
+    // 2. Fall back to the most recent session under `~/.gemini/tmp/<project>/chats/`.
+    let cwd = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    let cwd_str = cwd.to_string_lossy();
+    let gemini_dir = gemini_dir_for_proc(pid)?;
+    resolve_gemini_session_from_dir(&gemini_dir, &cwd_str)
 }
 
 #[cfg(test)]
@@ -983,6 +1556,213 @@ mod tests {
         );
         assert_eq!(
             resolve_claude_session_cwd_in_projects_dir(&projects, "sess-missing", Some(home)),
+            None,
+        );
+    }
+
+    #[test]
+    fn detect_provider_handles_codex_and_gemini_direct_and_node_wrappers() {
+        let aliases = vec![s("claude")];
+
+        assert_eq!(
+            detect_provider_from_argv0("codex", &aliases),
+            Some((s("codex"), s("codex"))),
+        );
+        assert_eq!(
+            detect_provider_from_argv0("/usr/local/bin/gemini", &aliases),
+            Some((s("gemini"), s("gemini"))),
+        );
+
+        let node_gemini = vec![
+            s("/usr/bin/node"),
+            s("--no-warnings"),
+            s("/home/pedro/.nvm/versions/node/v22/bin/gemini"),
+            s("--model"),
+            s("gemini-2.5-pro"),
+        ];
+        let (provider, binary, rest) =
+            detect_provider_from_cmdline(&node_gemini, &aliases).expect("detects node gemini");
+        assert_eq!(provider, "gemini");
+        assert_eq!(binary, "gemini");
+        assert_eq!(rest, &[s("--model"), s("gemini-2.5-pro")]);
+
+        let node_codex = vec![
+            s("node"),
+            s("/usr/lib/node_modules/@openai/codex/bin/codex.js"),
+            s("--yolo"),
+        ];
+        let (provider, binary, rest) =
+            detect_provider_from_cmdline(&node_codex, &aliases).expect("detects node codex");
+        assert_eq!(provider, "codex");
+        assert_eq!(binary, "codex");
+        assert_eq!(rest, &[s("--yolo")]);
+
+        let unrelated_node = vec![s("node"), s("server.js"), s("--port"), s("3000")];
+        assert!(detect_provider_from_cmdline(&unrelated_node, &aliases).is_none());
+    }
+
+    #[test]
+    fn non_interactive_codex_and_gemini_invocations_are_skipped() {
+        assert!(is_non_interactive_agent_invocation("codex", &[s("exec"), s("fix bug")]));
+        assert!(is_non_interactive_agent_invocation("codex", &[s("-m"), s("o3"), s("review")]));
+        assert!(is_non_interactive_agent_invocation("codex", &[s("--version")]));
+        assert!(!is_non_interactive_agent_invocation("codex", &[]));
+        assert!(!is_non_interactive_agent_invocation("codex", &[s("--model"), s("o3")]));
+        assert!(!is_non_interactive_agent_invocation("codex", &[s("resume"), s("--last")]));
+
+        assert!(is_non_interactive_agent_invocation("gemini", &[s("-p"), s("explain")]));
+        assert!(is_non_interactive_agent_invocation("gemini", &[s("--prompt=hi")]));
+        assert!(!is_non_interactive_agent_invocation("gemini", &[s("--model"), s("gemini-2.5-pro")]));
+        assert!(!is_non_interactive_agent_invocation("gemini", &[s("--resume"), s("latest")]));
+    }
+
+    #[test]
+    fn extract_args_and_format_resume_for_codex_and_gemini() {
+        let empty = BTreeMap::new();
+
+        // Codex with explicit resume UUID + flags
+        let (sid, kept) = extract_resume_and_user_args(
+            "codex",
+            &[s("--model"), s("gpt-5"), s("resume"), s("019a-uuid"), s("--last")],
+        );
+        assert_eq!(sid, Some(s("019a-uuid")));
+        assert_eq!(kept, vec![s("--model"), s("gpt-5")]);
+        assert_eq!(
+            format_resume_command("codex", Some("codex"), &empty, &kept, sid.as_deref(), false),
+            Some(s("codex --model gpt-5 resume 019a-uuid")),
+        );
+        assert_eq!(
+            format_resume_command("codex", Some("codex"), &empty, &[s("--yolo")], None, true),
+            Some(s("codex --yolo resume --last")),
+        );
+
+        // Gemini with UUID, latest, numeric index, and --sandbox (-s must be preserved)
+        let (sid, kept) = extract_resume_and_user_args(
+            "gemini",
+            &[s("-s"), s("-m"), s("gemini-2.5-pro"), s("--resume"), s("a1b2-uuid")],
+        );
+        assert_eq!(sid, Some(s("a1b2-uuid")));
+        assert_eq!(kept, vec![s("-s"), s("-m"), s("gemini-2.5-pro")]);
+        assert_eq!(
+            format_resume_command("gemini", Some("gemini"), &empty, &kept, sid.as_deref(), false),
+            Some(s("gemini -s -m gemini-2.5-pro --resume a1b2-uuid")),
+        );
+
+        let (sid_latest, kept_latest) = extract_resume_and_user_args(
+            "gemini",
+            &[s("-r"), s("latest"), s("--yolo")],
+        );
+        assert_eq!(sid_latest, None);
+        assert_eq!(kept_latest, vec![s("--yolo")]);
+        assert_eq!(
+            format_resume_command("gemini", Some("gemini"), &empty, &kept_latest, None, true),
+            Some(s("gemini --yolo --resume latest")),
+        );
+
+        let (sid_idx, _) = extract_resume_and_user_args("gemini", &[s("--resume=2")]);
+        assert_eq!(sid_idx, None);
+
+        // Custom agent_commands overrides work for codex and gemini too
+        let overrides = BTreeMap::from([
+            (s("codex"), s("my-wrapper codex")),
+            (s("gemini"), s("my-wrapper gemini")),
+        ]);
+        assert_eq!(
+            format_resume_command("codex", None, &overrides, &[], Some("id-1"), false),
+            Some(s("my-wrapper codex resume id-1")),
+        );
+        assert_eq!(
+            format_resume_command("gemini", None, &overrides, &[], None, true),
+            Some(s("my-wrapper gemini --resume latest")),
+        );
+    }
+
+    #[test]
+    fn resolve_codex_session_from_dir_picks_matching_cwd_rollout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day_dir = tmp.path().join("2026").join("12").join("29");
+        fs::create_dir_all(&day_dir).unwrap();
+
+        let other = day_dir.join("rollout-2026-12-29T10-00-00-other-id.jsonl");
+        fs::write(
+            &other,
+            "{\"timestamp\":\"2026-12-29T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-other\",\"cwd\":\"/repo/other\"}}\n",
+        )
+        .unwrap();
+
+        let target = day_dir.join("rollout-2026-12-29T11-00-00-target-id.jsonl");
+        fs::write(
+            &target,
+            "{\"timestamp\":\"2026-12-29T11:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"codex-target-uuid\",\"cwd\":\"/repo/seemux/\"}}\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_codex_session_from_dir(tmp.path(), "/repo/seemux"),
+            Some(s("codex-target-uuid")),
+        );
+        assert_eq!(
+            resolve_codex_session_from_dir(tmp.path(), "/repo/unknown"),
+            None,
+        );
+    }
+
+    #[test]
+    fn resolve_gemini_session_from_dir_supports_projects_json_hash_and_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gemini_dir = tmp.path();
+
+        // 1. projects.json + JSONL format
+        let slug_chats = gemini_dir.join("tmp").join("seemux-slug").join("chats");
+        fs::create_dir_all(&slug_chats).unwrap();
+        fs::write(
+            gemini_dir.join("projects.json"),
+            r#"{"projects":{"/repo/seemux":"seemux-slug"}}"#,
+        )
+        .unwrap();
+        fs::write(
+            slug_chats.join("session-2026-12-29T10-00-abc12345.jsonl"),
+            "{\"sessionId\":\"gem-uuid-jsonl\",\"projectHash\":\"abc\",\"kind\":\"main\"}\n{\"type\":\"user\"}\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_gemini_session_from_dir(gemini_dir, "/repo/seemux/"),
+            Some(s("gem-uuid-jsonl")),
+        );
+
+        // 2. Legacy SHA-256 bucket + legacy JSON format
+        let legacy_cwd = "/repo/legacy-app";
+        let hash_chats = gemini_dir.join("tmp").join(sha256_hex(legacy_cwd)).join("chats");
+        fs::create_dir_all(&hash_chats).unwrap();
+        fs::write(
+            hash_chats.join("session-2026-01-10T09-00-def67890.json"),
+            r#"{"sessionId":"gem-uuid-legacy","messages":[]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_gemini_session_from_dir(gemini_dir, legacy_cwd),
+            Some(s("gem-uuid-legacy")),
+        );
+
+        // 3. `.project_root` marker bucket
+        let marker_bucket = gemini_dir.join("tmp").join("custom-marker-dir");
+        fs::create_dir_all(marker_bucket.join("chats")).unwrap();
+        fs::write(marker_bucket.join(".project_root"), "/repo/marker-app\n").unwrap();
+        fs::write(
+            marker_bucket.join("chats").join("session-2026-12-29T12-00-11111111.jsonl"),
+            "{\"sessionId\":\"gem-uuid-marker\"}\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_gemini_session_from_dir(gemini_dir, "/repo/marker-app"),
+            Some(s("gem-uuid-marker")),
+        );
+
+        assert_eq!(
+            resolve_gemini_session_from_dir(gemini_dir, "/repo/missing"),
             None,
         );
     }

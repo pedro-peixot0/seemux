@@ -45,10 +45,10 @@
 
 - **Multi-Session Split Screen with Dynamic Colors & IDE Drag-and-Drop** — View and organize multiple independent sessions in flexible horizontal, vertical, grid, or main+stack layouts (`Ctrl+Click` / `Ctrl+Shift+Click`, or drag tabs/panel headers onto visual drop zones to split, move, swap, or replace panes). Dynamic 8-color palette indicators activate exclusively in split view with zero color collisions.
 - **Tab Groups & Managed Git Worktrees** — Organize work into named, collapsible groups with an optional working directory. Enable **Worktree Mode** to spin up isolated Git worktrees per tab (`Ctrl+Shift+K`), with automatic dirty/unpushed safeguards when closing a worktree tab.
-- **AI Coding Agent Integration (Claude Code, OpenCode & Pi)** — Real-time status pills (`Running`, `Needs input`, `Completed`, `Error`), unread notification badges with previews, desktop notifications via Unix socket hooks, automatic session resume across restarts with preserved CLI flags, customizable `[agent_commands]`, and automatic GitHub PR detection (`gh pr`).
+- **AI Coding Agent Integration (Claude Code, OpenCode, Codex CLI, Gemini CLI & Pi)** — Real-time status pills (`Running`, `Needs input`, `Completed`, `Error`), unread notification badges with previews, desktop notifications via Unix socket hooks, automatic session resume across restarts (and Undo Close Tab) with preserved CLI flags, customizable `[agent_commands]`, opt-in global agent skills, and automatic GitHub PR detection (`gh pr`).
 - **Programmatic CLI & JSON-RPC 2.0 Socket API** — Drive sessions, splits, terminal I/O, and notifications from scripts or AI coding agents (`seemux list`, `tree`, `identify`, `new`, `split`, `send`, `send-key`, `read-screen --scrollback`, `notify`) with `--json` output and non-intrusive focus by default.
-- **Terminal Scrollback Search (`Ctrl+Shift+F`)** — Fast floating search bar powered by VTE4's native PCRE2 engine with case-sensitive (`Aa`) and regex (`.*`) toggles across single tabs, multi-session splits, and Quake mode.
-- **Unified Zoom & Persistent Session Renaming** — Zoom both terminal text and sidebar UI together (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`) persisted to `config.toml`. Rename any session inline (`F2` / `Ctrl+Shift+R`) with a persistent `custom_title` that overrides automatic titles.
+- **Terminal Scrollback Search (`Ctrl+Shift+F`) & File Drag-and-Drop** — Fast floating search bar powered by VTE4's native PCRE2 engine with case-sensitive (`Aa`) and regex (`.*`) toggles, plus drag-and-drop of local files and images onto any terminal pane to paste shell-quoted paths.
+- **Unified Zoom, Undo Close Tab & Persistent Renaming** — Zoom both terminal text and sidebar UI together (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`) persisted to `config.toml`, reopen recently closed tabs (`Ctrl+Shift+T`) with full CWD/splits/agent auto-resume, and rename any session inline (`F2` / `Ctrl+Shift+R`).
 - **Built-in Auto-Updater** — Checks GitHub Releases silently on launch, shows a discreet sidebar update banner, verifies downloads with `SHA-256`, and updates in-place (AppImage and tarball installs) with clean relaunch.
 - **Multi-Instance Isolation** — Run completely independent `seemux` instances side by side via `SEEMUX_INSTANCE=<name>` with isolated GTK app IDs, sockets, and session state.
 - **Core Multiplexer Foundations** — Intra-tab split panes, collapsible 24px minimal sidebar (`Ctrl+Shift+B`), Quake-style dropdown mode (`seemux toggle`), system tray with unread badge, drag-and-drop tab/group reordering, `file://` → Neovim socket integration, optional Carbonyl browser tabs (`Ctrl+Shift+O`), and **Catppuccin Mocha** / **Dracula** themes.
@@ -212,16 +212,18 @@ Claude Code ──hooks──▶ seemux-hook.sh ──Unix socket (JSON-RPC 2.0)
 2. Hook events update the sidebar with live **Status pills** (`Running`, `Needs input`, `Completed`, `Error`), **Notification badges** with message previews, and **Desktop notifications** when a background tab needs permission or finishes.
 3. Git branches and open GitHub PRs (`gh pr list`) are detected automatically and displayed as clickable `PR#<num>` badges (`Ctrl+Click` to open in your browser).
 
-### Session Resume, OpenCode & `[agent_commands]`
+### Session Resume, Multi-Agent Auto-Resume & `[agent_commands]`
 
-When you restart `seemux`, active **Claude Code** and **OpenCode** sessions are restored automatically in their original working directories (and Git worktrees), preserving CLI flags such as `--dangerously-skip-permissions`.
+When you restart `seemux` (or reopen a closed tab with `Ctrl+Shift+T`), active **Claude Code**, **OpenCode**, **Codex CLI**, and **Gemini CLI** sessions are restored automatically in their original working directories (and Git worktrees), preserving CLI flags such as `--dangerously-skip-permissions`, `--model`, or `--yolo`.
 
-By default, session resume invokes the detected agent binary directly (`claude`, `opencode`, `pi`). If you run agents through a custom launcher or wrapper, override `[agent_commands]` in `~/.config/seemux/config.toml`:
+By default, session resume invokes the detected agent binary directly (`claude`, `opencode`, `codex`, `gemini`, `pi`). If you run agents through a custom launcher or wrapper, override `[agent_commands]` in `~/.config/seemux/config.toml`:
 
 ```toml
 [agent_commands]
 # claude = "my-wrapper claude"
 # opencode = "my-wrapper opencode"
+# codex = "my-wrapper codex"
+# gemini = "my-wrapper gemini"
 ```
 
 ### Agent Teams & Pi Extension
@@ -247,7 +249,8 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 
 | Shortcut | Action |
 |----------|--------|
-| `Ctrl+Shift+T` | New tab (inherits active terminal's CWD) |
+| `Ctrl+T` | New tab (inherits active terminal's CWD) |
+| `Ctrl+Shift+T` | Undo close tab (reopens most recently closed tab with CWD, splits & agent auto-resume) |
 | `Ctrl+Shift+K` | New Git worktree tab in the active group |
 | `Ctrl+Shift+O` | Open a Carbonyl browser tab |
 | `Ctrl+Shift+W` | Close active pane (or tab if single pane) |
@@ -286,6 +289,7 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste |
+| Drag & drop files / images *(onto terminal)* | Paste shell-quoted path(s) into the target terminal pane |
 | `Ctrl+Shift+F` | Find in terminal / scrollback (`Enter` up, `Shift+Enter` down, `Alt+C` case, `Alt+R` regex) |
 | `Ctrl+Shift+M` | Toggle streaming voice dictation (`Enter` or `Ctrl+Shift+M` to paste, `Esc` to cancel) |
 | `Ctrl+,` | Open Settings (General, Voice Dictation, AI Agents & Skills) |

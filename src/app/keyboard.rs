@@ -70,6 +70,14 @@ fn is_settings_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && !shift && !alt && key == Key::comma
 }
 
+fn is_new_tab_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && !shift && !alt && matches!(key, Key::T | Key::t)
+}
+
+fn is_undo_close_tab_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && shift && !alt && matches!(key, Key::T | Key::t)
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn setup_keyboard_shortcuts(
     window: &ApplicationWindow,
@@ -80,6 +88,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     search_bar: &Rc<TerminalSearchBar>,
     voice_bar: &Rc<VoiceOverlayBar>,
     on_new_tab: Rc<dyn Fn()>,
+    on_undo_close_tab: Rc<dyn Fn()>,
     on_open_settings: Rc<dyn Fn()>,
     extra_handler: Option<Rc<dyn Fn(Key, bool, bool) -> Option<glib::Propagation>>>,
 ) {
@@ -126,15 +135,19 @@ pub(crate) fn setup_keyboard_shortcuts(
         let is_find = is_find_shortcut(key, ctrl, shift, alt);
         let is_voice = is_voice_shortcut(key, ctrl, shift, alt);
         let is_settings = is_settings_shortcut(key, ctrl, shift, alt);
+        let is_new_tab = is_new_tab_shortcut(key, ctrl, shift, alt);
+        let is_undo_close_tab = is_undo_close_tab_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
-        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
+        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || zoom_action.is_some()
             || is_rename_tab
             || is_find
             || is_voice
             || is_settings
+            || is_new_tab
+            || is_undo_close_tab
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -207,8 +220,13 @@ pub(crate) fn setup_keyboard_shortcuts(
             return glib::Propagation::Stop;
         }
 
-        if ctrl && shift && key == Key::T {
+        if is_new_tab {
             on_new_tab();
+            return glib::Propagation::Stop;
+        }
+
+        if is_undo_close_tab {
+            on_undo_close_tab();
             return glib::Propagation::Stop;
         }
 
@@ -539,5 +557,22 @@ mod tests {
         assert!(!is_settings_shortcut(Key::comma, false, false, false));
         assert!(!is_settings_shortcut(Key::comma, true, true, false));
         assert!(!is_settings_shortcut(Key::comma, true, false, true));
+    }
+
+    #[test]
+    fn new_tab_and_undo_close_tab_shortcuts_match_browser_convention() {
+        // Ctrl+T -> New Tab
+        assert!(is_new_tab_shortcut(Key::t, true, false, false));
+        assert!(is_new_tab_shortcut(Key::T, true, false, false));
+        assert!(!is_new_tab_shortcut(Key::T, true, true, false));
+        assert!(!is_new_tab_shortcut(Key::t, true, false, true));
+        assert!(!is_new_tab_shortcut(Key::t, false, false, false));
+
+        // Ctrl+Shift+T -> Undo Close Tab
+        assert!(is_undo_close_tab_shortcut(Key::T, true, true, false));
+        assert!(is_undo_close_tab_shortcut(Key::t, true, true, false));
+        assert!(!is_undo_close_tab_shortcut(Key::t, true, false, false));
+        assert!(!is_undo_close_tab_shortcut(Key::T, true, true, true));
+        assert!(!is_undo_close_tab_shortcut(Key::T, false, true, false));
     }
 }

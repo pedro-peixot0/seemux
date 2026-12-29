@@ -217,6 +217,41 @@ fn find_adjacent_matching(
     None
 }
 
+/// Bounded LIFO stack of recently closed sessions for Undo Close Tab (`Ctrl+Shift+T`).
+const MAX_CLOSED_SESSIONS: usize = 20;
+
+#[derive(Debug, Default)]
+struct ClosedSessionStack {
+    entries: Vec<SavedSession>,
+    capacity: usize,
+}
+
+impl ClosedSessionStack {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    fn push(&mut self, session: SavedSession) {
+        if self.entries.len() >= self.capacity {
+            let overflow = self.entries.len() + 1 - self.capacity;
+            self.entries.drain(0..overflow);
+        }
+        self.entries.push(session);
+    }
+
+    fn pop(&mut self) -> Option<SavedSession> {
+        self.entries.pop()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 pub struct SessionManager {
     sessions: Vec<Session>,
     split_views: HashMap<String, SplitView>,
@@ -257,6 +292,8 @@ pub struct SessionManager {
     on_pane_voice_trigger: Option<Rc<dyn Fn(Rc<VteTerminal>)>>,
     /// Callback fired when a pane's floating voice button is right-clicked (opens Voice Settings)
     on_pane_voice_settings: Option<Rc<dyn Fn()>>,
+    /// Recently closed sessions stack for Undo Close Tab (`Ctrl+Shift+T`)
+    closed_sessions: ClosedSessionStack,
 }
 
 impl SessionManager {
@@ -302,6 +339,7 @@ impl SessionManager {
             slot_header_popover,
             on_pane_voice_trigger: None,
             on_pane_voice_settings: None,
+            closed_sessions: ClosedSessionStack::new(MAX_CLOSED_SESSIONS),
         }));
 
         mgr.borrow_mut().self_weak = Rc::downgrade(&mgr);
@@ -1017,7 +1055,18 @@ impl SessionManager {
         });
     }
 
+    /// Pop the most recently closed session snapshot for Undo Close Tab (`Ctrl+Shift+T`).
+    pub fn pop_closed_session(&mut self) -> Option<SavedSession> {
+        self.closed_sessions.pop()
+    }
+
     pub fn destroy_session(&mut self, session_id: &str) {
+        // Record a full snapshot (live CWDs, splits, detected agent, worktree) before teardown
+        // so Undo Close Tab (`Ctrl+Shift+T`) can reopen the session faithfully.
+        if let Some(snapshot) = self.snapshot_session(session_id) {
+            self.closed_sessions.push(snapshot);
+        }
+
         // Capture group context before removing from sidebar
         let group_siblings = self.sidebar.group_id_for_session(session_id)
             .map(|gid| self.sidebar.ordered_session_ids_in_group(&gid));
@@ -1286,6 +1335,12 @@ impl SessionManager {
             .filter(|s| s.group_id == group_id)
             .filter_map(Self::take_pending_resume)
             .collect()
+    }
+
+    /// Take the pending agent resume (if any) for a single restored session.
+    pub fn take_pending_resume_for_session(&mut self, session_id: &str) -> Option<PendingResume> {
+        self.find_session_mut(session_id)
+            .and_then(Self::take_pending_resume)
     }
 
     pub fn spawn_deferred(&self) {
@@ -2820,6 +2875,115 @@ impl SessionManager {
         });
     }
 
+    /// Build a `SavedSession` snapshot for a single session (capturing live `/proc/<pid>/cwd`,
+    /// split layout, worktree metadata, and any running foreground coding agent).
+    fn snapshot_session(&self, session_id: &str) -> Option<SavedSession> {
+        let s = self.find_session(session_id)?;
+        let cwds = self.session_cwds.borrow();
+        let browser_panes = self.browser_panes.borrow();
+        let claude_aliases = self.config.borrow().claude_aliases.clone();
+
+        let mut effective_cwds = cwds.clone();
+        if let Some(sv) = self.split_views.get(&s.id) {
+            for (pane_id, live_cwd) in sv.collect_live_cwds() {
+                effective_cwds.insert(pane_id, live_cwd);
+            }
+            if let Some(ref fallback_cwd) = s.cwd {
+                for pane_id in sv.pane_ids() {
+                    effective_cwds
+                        .entry(pane_id)
+                        .or_insert_with(|| fallback_cwd.clone());
+                }
+            }
+        }
+
+        Some(self.snapshot_session_with(s, &effective_cwds, &browser_panes, &claude_aliases))
+    }
+
+    fn snapshot_session_with(
+        &self,
+        s: &Session,
+        effective_cwds: &HashMap<String, String>,
+        browser_panes: &HashMap<String, BrowserPaneState>,
+        claude_aliases: &[String],
+    ) -> SavedSession {
+        let split_tree = self.split_views.get(&s.id)
+            .map(|sv| sv.to_saved(effective_cwds, browser_panes))
+            .unwrap_or_else(|| crate::config::SavedSplitNode::Leaf {
+                cwd: effective_cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
+                url: None,
+                page_title: None,
+            });
+
+        let mut agent_provider = s.agent_provider.clone();
+        let mut agent_session_id = s.agent_session_id.clone();
+        let mut agent_binary = s.agent_binary.clone();
+        let mut agent_args = s.agent_args.clone();
+        let mut agent_continue = s.agent_continue;
+
+        // For spawned tabs without an unconsumed pending resume, inspect the live
+        // foreground process to detect OpenCode/Codex/Gemini sessions and capture CLI flags.
+        let has_pending = s.pending_resume_id.is_some() || s.pending_resume_continue;
+        if !has_pending
+            && let Some(term) = self.session_terminal(&s.id)
+            && !term.needs_spawn()
+        {
+            let detected = term.foreground_pid().and_then(|fg_pid| {
+                let window_title = term.window_title();
+                agent_detect::detect_foreground_agent(
+                    fg_pid,
+                    term.shell_pid(),
+                    window_title.as_deref(),
+                    claude_aliases,
+                )
+            });
+
+            if let Some(det) = detected {
+                if agent_detect::is_foreground_detected_provider(&det.provider) {
+                    agent_provider = Some(det.provider);
+                    agent_binary = Some(det.binary);
+                    agent_args = det.args;
+                    agent_session_id = det.session_id;
+                    agent_continue = det.continue_last;
+                } else {
+                    agent_provider = Some(det.provider);
+                    if agent_binary.is_none() {
+                        agent_binary = Some(det.binary);
+                    }
+                    agent_args = det.args;
+                    if agent_session_id.is_none() {
+                        agent_session_id = det.session_id;
+                    }
+                    agent_continue = false;
+                }
+            } else if agent_provider
+                .as_deref()
+                .is_some_and(agent_detect::is_foreground_detected_provider)
+            {
+                // Foreground-detected agent (OpenCode/Codex/Gemini) is no longer running — don't reopen on restart
+                agent_provider = None;
+                agent_session_id = None;
+                agent_binary = None;
+                agent_args.clear();
+                agent_continue = false;
+            }
+        }
+
+        SavedSession {
+            title: s.title.clone(),
+            custom_title: s.custom_title.clone(),
+            split_tree,
+            group_id: s.group_id.clone(),
+            session_type: Some(s.session_type),
+            agent_provider,
+            agent_session_id,
+            agent_binary,
+            agent_args,
+            agent_continue,
+            worktree: s.worktree.clone(),
+        }
+    }
+
     /// Save current session state for restoration on next launch.
     pub fn save_state(&self) {
         let groups = self.sidebar.group_ids().into_iter().map(|g| {
@@ -2869,81 +3033,14 @@ impl SessionManager {
         for id in &ordered_ids {
             let Some(s) = sessions_map.get(id.as_str()) else { continue };
 
-            let split_tree = self.split_views.get(&s.id)
-                .map(|sv| sv.to_saved(&effective_cwds, &browser_panes))
-                .unwrap_or_else(|| crate::config::SavedSplitNode::Leaf {
-                    cwd: effective_cwds.get(&s.id).cloned().or_else(|| s.cwd.clone()),
-                    url: None,
-                    page_title: None,
-                });
-
-            let mut agent_provider = s.agent_provider.clone();
-            let mut agent_session_id = s.agent_session_id.clone();
-            let mut agent_binary = s.agent_binary.clone();
-            let mut agent_args = s.agent_args.clone();
-            let mut agent_continue = s.agent_continue;
-
-            // For spawned tabs without an unconsumed pending resume, inspect the live
-            // foreground process to detect OpenCode sessions and capture CLI flags.
-            let has_pending = s.pending_resume_id.is_some() || s.pending_resume_continue;
-            if !has_pending
-                && let Some(term) = self.session_terminal(&s.id)
-                && !term.needs_spawn()
-            {
-                let detected = term.foreground_pid().and_then(|fg_pid| {
-                    let window_title = term.window_title();
-                    agent_detect::detect_foreground_agent(
-                        fg_pid,
-                        term.shell_pid(),
-                        window_title.as_deref(),
-                        &claude_aliases,
-                    )
-                });
-
-                if let Some(det) = detected {
-                    if det.provider == "opencode" {
-                        agent_provider = Some(det.provider);
-                        agent_binary = Some(det.binary);
-                        agent_args = det.args;
-                        agent_session_id = det.session_id;
-                        agent_continue = det.continue_last;
-                    } else {
-                        agent_provider = Some(det.provider);
-                        if agent_binary.is_none() {
-                            agent_binary = Some(det.binary);
-                        }
-                        agent_args = det.args;
-                        if agent_session_id.is_none() {
-                            agent_session_id = det.session_id;
-                        }
-                        agent_continue = false;
-                    }
-                } else if agent_provider.as_deref() == Some("opencode") {
-                    // OpenCode is no longer running in this tab — don't reopen it on restart
-                    agent_provider = None;
-                    agent_session_id = None;
-                    agent_binary = None;
-                    agent_args.clear();
-                    agent_continue = false;
-                }
-            }
-
             let idx = saved_sessions.len();
             saved_id_to_index.insert(s.id.as_str(), idx);
-
-            saved_sessions.push(SavedSession {
-                title: s.title.clone(),
-                custom_title: s.custom_title.clone(),
-                split_tree,
-                group_id: s.group_id.clone(),
-                session_type: Some(s.session_type),
-                agent_provider,
-                agent_session_id,
-                agent_binary,
-                agent_args,
-                agent_continue,
-                worktree: s.worktree.clone(),
-            });
+            saved_sessions.push(self.snapshot_session_with(
+                s,
+                &effective_cwds,
+                &browser_panes,
+                &claude_aliases,
+            ));
         }
 
         let live_ratios = self.collect_live_split_ratios();
@@ -3276,5 +3373,40 @@ mod tests {
         assert_eq!(next_visible_session(&ordered, "hidden", true), Some("a"));
         assert_eq!(next_visible_session(&ordered, "hidden", false), Some("c"));
         assert_eq!(next_visible_session(&[], "hidden", true), None);
+    }
+
+    #[test]
+    fn closed_session_stack_is_lifo_and_bounded() {
+        let make = |title: &str| SavedSession {
+            title: title.to_string(),
+            custom_title: None,
+            split_tree: crate::config::SavedSplitNode::Leaf {
+                cwd: Some("/tmp".to_string()),
+                url: None,
+                page_title: None,
+            },
+            group_id: crate::session::DEFAULT_GROUP.to_string(),
+            session_type: None,
+            agent_provider: None,
+            agent_session_id: None,
+            agent_binary: None,
+            agent_args: Vec::new(),
+            agent_continue: false,
+            worktree: None,
+        };
+
+        let mut stack = ClosedSessionStack::new(3);
+        assert!(stack.pop().is_none());
+
+        stack.push(make("one"));
+        stack.push(make("two"));
+        stack.push(make("three"));
+        stack.push(make("four"));
+
+        assert_eq!(stack.len(), 3);
+        assert_eq!(stack.pop().map(|s| s.title), Some("four".to_string()));
+        assert_eq!(stack.pop().map(|s| s.title), Some("three".to_string()));
+        assert_eq!(stack.pop().map(|s| s.title), Some("two".to_string()));
+        assert!(stack.pop().is_none());
     }
 }
