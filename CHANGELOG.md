@@ -2,6 +2,16 @@
 
 <!-- version list -->
 
+## v2.5.0 (2026-12-29)
+
+### Features
+
+- **cli**: Add full programmatic CLI and expanded JSON-RPC 2.0 Unix socket API (`identify`, `list`/`ls`, `tree`, `new`, `new-group`, `focus`, `rename`, `close`, `split`, `split-session`, `unsplit`, `send`, `send-key`, `read-screen`/`capture` via VTE4 `text_range_format`, `notify`, and `notifications`) with `--json` output, non-intrusive background focus by default, unique UUID prefix resolution, `25ms` socket polling, and configurable `socket_mode` (`user` | `children-only` via `SO_PEERCRED` | `off`)
+  ([`4b1f35b`](https://github.com/pedro-peixot0/seemux/commit/4b1f35b))
+- **terminal**: Add floating terminal scrollback search bar (`Ctrl+Shift+F` and terminal right-click `Find…`) powered by VTE4's native PCRE2 search engine with case-sensitive (`Aa` / `Alt+C`) and regex (`.*` / `Alt+R`) toggles, `Enter` (up) / `Shift+Enter` (down) navigation, and full support for multi-session split view and Quake dropdown mode
+  ([`4b1f35b`](https://github.com/pedro-peixot0/seemux/commit/4b1f35b))
+
+
 ## v2.4.1 (2026-12-28)
 
 ### Bug Fixes
