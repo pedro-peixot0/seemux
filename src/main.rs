@@ -11,6 +11,7 @@ mod persistence;
 mod runtime;
 mod session;
 mod sidebar;
+mod skills;
 mod terminal;
 mod theme;
 mod toplevel_monitor;
@@ -56,6 +57,13 @@ fn main() -> glib::ExitCode {
     application.connect_startup(move |_| {
         let state = Rc::new(AppState::new(quake));
 
+        // Register embedded gresources and expose bundled symbolic SVG icons to GTK's IconTheme
+        gtk4::gio::resources_register_include!("seemux.gresource")
+            .expect("Failed to register embedded seemux gresource");
+        let display = gtk4::gdk::Display::default().expect("Could not connect to a display");
+        let icon_theme = gtk4::IconTheme::for_display(&display);
+        icon_theme.add_resource_path("/com/asermax/seemux/icons");
+
         // Load theme CSS once for the display
         let (color_scheme, zoom) = {
             let cfg = state.config.borrow();
@@ -66,7 +74,7 @@ fn main() -> glib::ExitCode {
         let provider = gtk4::CssProvider::new();
         provider.load_from_string(&css_content);
         gtk4::style_context_add_provider_for_display(
-            &gtk4::gdk::Display::default().expect("Could not connect to a display"),
+            &display,
             &provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );

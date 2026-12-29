@@ -56,6 +56,19 @@ pub enum SocketMode {
     Off,
 }
 
+/// User consent state for optional global AI coding agent skills (`SKILL.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AgentSkillsStatus {
+    /// Never asked yet (both new installs and users upgrading from older versions).
+    #[default]
+    Unasked,
+    /// User explicitly opted in and installed the skill.
+    Installed,
+    /// User explicitly declined ("Don't ask again"); never prompt automatically.
+    Declined,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -82,7 +95,7 @@ pub struct Config {
     pub enable_emoji_sequences: bool,
     /// Optional per-provider launch command overrides used when resuming agent sessions
     /// (e.g., `[agent_commands]\nclaude = "wrapper claude"\nopencode = "wrapper opencode"`).
-    #[serde(default = "default_agent_commands", skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_commands: BTreeMap<String, String>,
     /// Optional override for the base directory where managed Git worktrees are stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,18 +111,18 @@ pub struct Config {
     /// Security mode for incoming Unix socket connections (`"user"`, `"children-only"`, or `"off"`).
     #[serde(default)]
     pub socket_mode: SocketMode,
+    /// Opt-in consent state for installing the global `seemux` AI agent skill (`"unasked"`, `"installed"`, `"declined"`).
+    #[serde(default)]
+    pub agent_skills_status: AgentSkillsStatus,
+    /// Version of the embedded `seemux` AI agent skill last installed by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_skills_version: Option<String>,
 }
 
 fn default_tray_enabled() -> bool { true }
 fn default_tray_icon() -> String { "seemux".to_string() }
 fn default_claude_aliases() -> Vec<String> { vec!["claude".to_string()] }
 fn default_browser_zoom() -> f32 { 1.5 }
-fn default_agent_commands() -> BTreeMap<String, String> {
-    BTreeMap::from([
-        ("claude".to_string(), "mia launch claude".to_string()),
-        ("opencode".to_string(), "mia launch opencode".to_string()),
-    ])
-}
 fn default_zoom() -> f64 { DEFAULT_ZOOM }
 fn default_check_for_updates() -> bool { true }
 fn default_auto_trust_resumed_claude_dirs() -> bool { true }
@@ -132,12 +145,14 @@ impl Default for Config {
             claude_aliases: default_claude_aliases(),
             browser_zoom: default_browser_zoom(),
             enable_emoji_sequences: false,
-            agent_commands: default_agent_commands(),
+            agent_commands: BTreeMap::new(),
             worktree_base_dir: None,
             zoom: default_zoom(),
             check_for_updates: default_check_for_updates(),
             auto_trust_resumed_claude_dirs: default_auto_trust_resumed_claude_dirs(),
             socket_mode: SocketMode::default(),
+            agent_skills_status: AgentSkillsStatus::default(),
+            agent_skills_version: None,
         }
     }
 }
@@ -385,6 +400,8 @@ mod tests {
             check_for_updates: false,
             auto_trust_resumed_claude_dirs: false,
             socket_mode: SocketMode::ChildrenOnly,
+            agent_skills_status: AgentSkillsStatus::Installed,
+            agent_skills_version: Some("1.0.0".to_string()),
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -406,6 +423,16 @@ mod tests {
         assert!(!parsed.check_for_updates);
         assert!(!parsed.auto_trust_resumed_claude_dirs);
         assert_eq!(parsed.socket_mode, SocketMode::ChildrenOnly);
+        assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Installed);
+        assert_eq!(parsed.agent_skills_version.as_deref(), Some("1.0.0"));
+    }
+
+    #[test]
+    fn config_upgraded_toml_defaults_agent_skills_to_unasked() {
+        let old_toml = "font_size = 14\nsocket_mode = \"user\"\n";
+        let parsed: Config = toml::from_str(old_toml).unwrap();
+        assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Unasked);
+        assert_eq!(parsed.agent_skills_version, None);
     }
 
     #[test]
@@ -418,14 +445,7 @@ mod tests {
         assert_eq!(parsed.tray_icon, "seemux");
         assert_eq!(parsed.font_family, "Monospace"); // default
         assert_eq!(parsed.scrollback_lines, 10000); // default
-        assert_eq!(
-            parsed.agent_commands.get("claude").map(String::as_str),
-            Some("mia launch claude"),
-        );
-        assert_eq!(
-            parsed.agent_commands.get("opencode").map(String::as_str),
-            Some("mia launch opencode"),
-        );
+        assert!(parsed.agent_commands.is_empty()); // default: invoke standard agent binaries directly
         assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
         assert!(parsed.check_for_updates); // default
         assert!(parsed.auto_trust_resumed_claude_dirs); // default

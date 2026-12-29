@@ -266,7 +266,7 @@ paned > separator:hover {{
 
 .tab-folder-icon {{
     color: {text_muted};
-    font-size: {fs_12};
+    -gtk-icon-size: {fs_12};
 }}
 
 .tab-row.active .tab-folder-icon {{
@@ -281,6 +281,17 @@ paned > separator:hover {{
 
 .tab-row:not(.active) .tab-title {{
     color: {text_secondary};
+}}
+
+.tab-subtitle {{
+    color: {text_muted};
+    font-size: {fs_10};
+    font-weight: 400;
+}}
+
+.tab-branch-icon {{
+    color: {text_muted};
+    -gtk-icon-size: {fs_10};
 }}
 
 .tab-branch {{
@@ -712,6 +723,70 @@ popover.menu modelbutton {{
     padding: {pad_4} {pad_8} 0 0;
 }}
 
+.sidebar-header-btn {{
+    padding: {pad_2} {pad_4};
+    min-width: {sz_20};
+    min-height: {sz_20};
+    border-radius: {rad_4};
+    border: none;
+    background: none;
+    color: {text_muted};
+    -gtk-icon-size: {fs_12};
+    transition: color 150ms ease, background-color 150ms ease;
+}}
+
+.sidebar-header-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.skills-dialog-title {{
+    color: {text_primary};
+    font-size: 14px;
+    font-weight: 700;
+}}
+
+.skills-dialog-body {{
+    color: {text_secondary};
+    font-size: 12px;
+}}
+
+.skills-dialog-bullets {{
+    color: {text_primary};
+    font-size: 11px;
+    padding: 4px 8px;
+    background-color: {window_bg};
+    border: 1px solid {separator};
+    border-radius: 6px;
+}}
+
+.skills-dialog-section {{
+    color: {text_secondary};
+    font-size: 11px;
+    font-weight: 600;
+}}
+
+.skills-agent-list {{
+    background-color: {window_bg};
+    border: 1px solid {separator};
+    border-radius: 6px;
+    padding: 8px 10px;
+}}
+
+.skills-agent-row {{
+    padding: 4px 2px;
+}}
+
+.skills-agent-path {{
+    color: {text_muted};
+    font-size: 10px;
+    margin-left: 26px;
+}}
+
+.skills-badge--installed {{
+    color: {status_completed};
+}}
+
 .sidebar-collapsed {{
     padding: 2px 0;
 }}
@@ -949,5 +1024,16 @@ mod tests {
         assert!(css.contains(".update-banner"));
         assert!(css.contains(".update-banner-btn"));
         assert!(css.contains(".update-banner-dismiss"));
+    }
+
+    #[test]
+    fn generate_css_styles_tab_subtitle_and_symbolic_icons() {
+        let css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
+        assert!(css.contains(".tab-subtitle"));
+        assert!(css.contains(".tab-branch-icon"));
+        assert!(css.contains("-gtk-icon-size: 12px;"));
+        assert!(css.contains("-gtk-icon-size: 10px;"));
+        assert!(css.contains(".sidebar-header-btn"));
+        assert!(css.contains(".skills-agent-path"));
     }
 }

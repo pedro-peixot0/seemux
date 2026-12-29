@@ -92,6 +92,82 @@ pub fn runtime_dir() -> PathBuf {
     runtime_dir_for(instance_name().as_deref())
 }
 
+use std::path::Path;
+
+/// Resolve the executable path representing this running `seemux` instance.
+/// Prefers `$APPIMAGE` when running inside a portable AppImage so CLI invocations
+/// use the AppImage entrypoint cleanly; otherwise falls back to `current_exe()`.
+fn resolve_self_executable_with_env(
+    appimage_env: Option<&Path>,
+    current_exe: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(appimage) = appimage_env.filter(|p| !p.as_os_str().is_empty() && p.is_file()) {
+        return Some(appimage.to_path_buf());
+    }
+    current_exe
+}
+
+/// Prepend `dir` to a colon-separated `PATH` string without creating leading duplicates.
+pub fn prepend_path_dir(existing_path: &str, dir: &Path) -> String {
+    let dir_str = dir.to_string_lossy();
+    if existing_path.is_empty() {
+        return dir_str.into_owned();
+    }
+    if existing_path == dir_str.as_ref()
+        || existing_path
+            .split(':')
+            .next()
+            .is_some_and(|first| first == dir_str.as_ref())
+    {
+        return existing_path.to_string();
+    }
+    format!("{dir_str}:{existing_path}")
+}
+
+/// Deploy a symlink at `$XDG_RUNTIME_DIR/<dir_name()>/bin/seemux` pointing to the
+/// currently running `seemux` executable (or `$APPIMAGE`).
+///
+/// Ensures terminals inside AppImages or parallel `SEEMUX_INSTANCE` / multi-version
+/// launchers always resolve `seemux` to the exact binary that spawned them.
+pub fn deploy_cli_shim() {
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let exe = resolve_self_executable_with_env(
+        appimage.as_deref(),
+        std::env::current_exe().ok(),
+    );
+    let Some(target_exe) = exe else { return };
+    let bin_dir = runtime_dir().join("bin");
+    deploy_cli_shim_in(&bin_dir, &target_exe);
+}
+
+fn deploy_cli_shim_in(bin_dir: &Path, target_exe: &Path) {
+    if std::fs::create_dir_all(bin_dir).is_err() {
+        return;
+    }
+
+    let link_path = bin_dir.join("seemux");
+    if std::fs::read_link(&link_path).ok().as_deref() == Some(target_exe) {
+        return;
+    }
+
+    let _ = std::fs::remove_file(&link_path);
+    if let Err(e) = std::os::unix::fs::symlink(target_exe, &link_path) {
+        eprintln!(
+            "seemux: failed to symlink CLI shim {} -> {}: {e}",
+            link_path.display(),
+            target_exe.display(),
+        );
+    }
+}
+
+/// Remove any stale `tmux` shim in `$XDG_RUNTIME_DIR/<dir_name()>/bin/tmux` when
+/// `agent_teams_shim` is disabled so always prepending `bin/` to `PATH` never
+/// leaves `tmux` intercepted unexpectedly.
+pub fn remove_tmux_shim() {
+    let target = runtime_dir().join("bin").join("tmux");
+    let _ = std::fs::remove_file(target);
+}
+
 /// Deploy the tmux shim binary to `$XDG_RUNTIME_DIR/seemux/bin/tmux`.
 /// The shim binary is expected next to the main seemux binary.
 pub fn deploy_tmux_shim() {
@@ -164,5 +240,56 @@ mod tests {
         assert_eq!(format_window_title(Some("")), "seemux");
         assert_eq!(format_window_title(Some("v2")), "seemux (v2)");
         assert_eq!(format_window_title(Some("my-dev_1")), "seemux (my-dev_1)");
+    }
+
+    #[test]
+    fn resolve_self_executable_prefers_existing_appimage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake_appimage = tmp.path().join("seemux.AppImage");
+        std::fs::write(&fake_appimage, b"elf").unwrap();
+        let native = PathBuf::from("/usr/local/bin/seemux");
+
+        assert_eq!(
+            resolve_self_executable_with_env(Some(&fake_appimage), Some(native.clone())),
+            Some(fake_appimage),
+        );
+        assert_eq!(
+            resolve_self_executable_with_env(Some(Path::new("/nonexistent/seemux.AppImage")), Some(native.clone())),
+            Some(native.clone()),
+        );
+        assert_eq!(
+            resolve_self_executable_with_env(None, Some(native.clone())),
+            Some(native),
+        );
+    }
+
+    #[test]
+    fn prepend_path_dir_deduplicates_leading_entry() {
+        let dir = Path::new("/run/user/1000/seemux/bin");
+        assert_eq!(prepend_path_dir("", dir), "/run/user/1000/seemux/bin");
+        assert_eq!(
+            prepend_path_dir("/usr/bin:/bin", dir),
+            "/run/user/1000/seemux/bin:/usr/bin:/bin",
+        );
+        assert_eq!(
+            prepend_path_dir("/run/user/1000/seemux/bin:/usr/bin", dir),
+            "/run/user/1000/seemux/bin:/usr/bin",
+        );
+    }
+
+    #[test]
+    fn deploy_cli_shim_creates_and_updates_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let exe1 = tmp.path().join("seemux-v1");
+        let exe2 = tmp.path().join("seemux-v2");
+        std::fs::write(&exe1, b"1").unwrap();
+        std::fs::write(&exe2, b"2").unwrap();
+
+        deploy_cli_shim_in(&bin_dir, &exe1);
+        assert_eq!(std::fs::read_link(bin_dir.join("seemux")).unwrap(), exe1);
+
+        deploy_cli_shim_in(&bin_dir, &exe2);
+        assert_eq!(std::fs::read_link(bin_dir.join("seemux")).unwrap(), exe2);
     }
 }

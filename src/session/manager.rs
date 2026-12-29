@@ -3061,21 +3061,19 @@ impl SessionManager {
     }
 
     fn build_env_vars(&self, session_id: &str) -> Vec<(String, String)> {
-        let mut vars = vec![
+        // Derive the instance runtime bin/ directory from socket_path so every
+        // spawned terminal resolves `seemux` (and optionally `tmux` when
+        // agent_teams_shim is enabled) to this exact running binary / AppImage.
+        let seemux_dir = self.socket_path.parent().unwrap_or(std::path::Path::new("/"));
+        let bin_dir = seemux_dir.join("bin");
+        let existing_path = std::env::var("PATH").unwrap_or_default();
+        let path_with_bin = crate::runtime::prepend_path_dir(&existing_path, &bin_dir);
+
+        vec![
             ("SEEMUX_SOCKET".to_string(), self.socket_path.to_string_lossy().to_string()),
             ("SEEMUX_SESSION_ID".to_string(), session_id.to_string()),
-        ];
-
-        if self.config.borrow().agent_teams_shim {
-            // Derive paths from the socket_path rather than recomputing XDG_RUNTIME_DIR
-            let seemux_dir = self.socket_path.parent().unwrap_or(std::path::Path::new("/"));
-            let bin_dir = seemux_dir.join("bin");
-            let existing_path = std::env::var("PATH").unwrap_or_default();
-
-            vars.push(("PATH".to_string(), format!("{}:{existing_path}", bin_dir.display())));
-        }
-
-        vars
+            ("PATH".to_string(), path_with_bin),
+        ]
     }
 }
 

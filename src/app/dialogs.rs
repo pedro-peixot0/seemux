@@ -1417,6 +1417,274 @@ pub(crate) fn show_info_overlay(
     ok_btn.grab_focus();
 }
 
+/// Transparent, opt-in overlay dialog explaining and managing the global `seemux`
+/// AI coding agent skill (`SKILL.md`). Used both for the one-time startup/upgrade
+/// prompt and when opened manually from the sidebar header button.
+pub(crate) fn show_agent_skills_overlay(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    config: &Rc<RefCell<crate::config::Config>>,
+    from_startup_prompt: bool,
+    is_update: bool,
+) {
+    use gtk4::{Box as GtkBox, Button, CheckButton, Label};
+    use crate::config::AgentSkillsStatus;
+    use crate::skills::{self, AgentSkillTarget};
+
+    // Avoid stacking duplicate skills dialogs if clicked repeatedly.
+    let mut child = overlay.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == "agent-skills-overlay" {
+            return;
+        }
+        child = widget.next_sibling();
+    }
+
+    let aliases = config.borrow().claude_aliases.clone();
+    let targets = skills::inspect_targets(&aliases);
+    let any_installed = targets.iter().any(|t| t.installed);
+
+    let card = create_overlay_card();
+    card.set_widget_name("agent-skills-overlay");
+    card.set_width_request(460);
+
+    let heading_text = if is_update {
+        "Update AI Agent Integration Skill (Optional)"
+    } else {
+        "AI Agent Integration Skill (Optional)"
+    };
+    let heading = Label::new(Some(heading_text));
+    heading.add_css_class("skills-dialog-title");
+    heading.set_xalign(0.0);
+
+    let intro = Label::new(Some(
+        "Install the global seemux skill so AI coding agents know how to use seemux's CLI when running inside a seemux terminal ($SEEMUX_SOCKET is set):",
+    ));
+    intro.add_css_class("skills-dialog-body");
+    intro.set_xalign(0.0);
+    intro.set_wrap(true);
+    intro.set_max_width_chars(56);
+
+    let bullets = Label::new(Some(
+        "\u{2022} Launch dev servers, watchers, and long tests in visible seemux tabs instead of hidden background shells\n\
+         \u{2022} Read logs and stack traces from other tabs (seemux read-screen) without copy-paste\n\
+         \u{2022} Send commands/keys (seemux send, send-key) and sidebar status alerts (seemux notify)",
+    ));
+    bullets.add_css_class("skills-dialog-bullets");
+    bullets.set_xalign(0.0);
+    bullets.set_wrap(true);
+    bullets.set_max_width_chars(56);
+
+    let privacy_note = Label::new(Some(
+        "Strictly opt-in & global: never modifies your repositories and stays inactive outside seemux. Inspect anytime with `seemux skills show` or remove below.",
+    ));
+    privacy_note.add_css_class("overlay-muted");
+    privacy_note.set_xalign(0.0);
+    privacy_note.set_wrap(true);
+    privacy_note.set_max_width_chars(56);
+
+    let files_header = Label::new(Some("Files to write / manage:"));
+    files_header.add_css_class("skills-dialog-section");
+    files_header.set_xalign(0.0);
+
+    let list_box = GtkBox::new(Orientation::Vertical, 6);
+    list_box.add_css_class("skills-agent-list");
+
+    let mut checkboxes: Vec<(AgentSkillTarget, CheckButton, bool)> = Vec::new();
+    for status in &targets {
+        let row = GtkBox::new(Orientation::Vertical, 2);
+        row.add_css_class("skills-agent-row");
+
+        let top_row = GtkBox::new(Orientation::Horizontal, 8);
+
+        let check = CheckButton::with_label(&status.name);
+        check.set_hexpand(true);
+        let default_checked = if any_installed {
+            status.installed
+        } else {
+            status.agent_detected
+        };
+        check.set_active(default_checked);
+
+        let badge_text = if status.installed && !status.up_to_date {
+            "Update available"
+        } else if status.installed {
+            "Installed"
+        } else if status.agent_detected {
+            "Detected"
+        } else {
+            "Not detected"
+        };
+        let badge = Label::new(Some(badge_text));
+        badge.add_css_class("branch-picker-badge");
+        if status.installed && status.up_to_date {
+            badge.add_css_class("skills-badge--installed");
+        } else if status.installed && !status.up_to_date {
+            badge.add_css_class("branch-picker-badge--busy");
+        } else if status.agent_detected {
+            badge.add_css_class("branch-picker-badge--remote");
+        }
+
+        top_row.append(&check);
+        top_row.append(&badge);
+
+        let path_label = Label::new(Some(&status.display_path));
+        path_label.add_css_class("skills-agent-path");
+        path_label.set_xalign(0.0);
+        path_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+
+        row.append(&top_row);
+        row.append(&path_label);
+        list_box.append(&row);
+
+        checkboxes.push((status.target, check, status.installed));
+    }
+
+    let error_label = Label::new(None);
+    error_label.add_css_class("overlay-error");
+    error_label.set_xalign(0.0);
+    error_label.set_wrap(true);
+    error_label.set_visible(false);
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 8);
+
+    // Left secondary button: "Don't Ask Again" on startup prompt, or "Remove All" when managing installed skills
+    if from_startup_prompt {
+        let decline_btn = Button::with_label("Don't Ask Again");
+        let overlay_dec = overlay.clone();
+        let card_dec = card.clone();
+        let mgr_dec = manager.clone();
+        let cfg_dec = config.clone();
+        decline_btn.connect_clicked(move |_| {
+            {
+                let mut cfg = cfg_dec.borrow_mut();
+                cfg.agent_skills_status = AgentSkillsStatus::Declined;
+                cfg.save();
+            }
+            overlay_dec.remove_overlay(&card_dec);
+            super::refocus_terminal(&mgr_dec);
+        });
+        btn_row.append(&decline_btn);
+    } else if any_installed {
+        let remove_btn = Button::with_label("Remove All");
+        remove_btn.add_css_class("destructive-action");
+        let overlay_rm = overlay.clone();
+        let card_rm = card.clone();
+        let mgr_rm = manager.clone();
+        let cfg_rm = config.clone();
+        let err_rm = error_label.clone();
+        remove_btn.connect_clicked(move |_| {
+            let mut failed: Option<String> = None;
+            for &target in AgentSkillTarget::ALL {
+                if let Err(e) = skills::uninstall_target(target) {
+                    failed = Some(format!("Failed to remove {} skill: {e}", target.display_name()));
+                    break;
+                }
+            }
+            if let Some(msg) = failed {
+                err_rm.set_text(&msg);
+                err_rm.set_visible(true);
+                return;
+            }
+            {
+                let mut cfg = cfg_rm.borrow_mut();
+                cfg.agent_skills_status = AgentSkillsStatus::Declined;
+                cfg.agent_skills_version = None;
+                cfg.save();
+            }
+            overlay_rm.remove_overlay(&card_rm);
+            super::refocus_terminal(&mgr_rm);
+        });
+        btn_row.append(&remove_btn);
+    }
+
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    btn_row.append(&spacer);
+
+    let cancel_label = if from_startup_prompt { "Not Now" } else { "Cancel" };
+    let cancel_btn = Button::with_label(cancel_label);
+    let primary_label = if is_update {
+        "Update Skill"
+    } else if any_installed && !from_startup_prompt {
+        "Save Changes"
+    } else {
+        "Install Skill"
+    };
+    let apply_btn = Button::with_label(primary_label);
+    apply_btn.add_css_class("suggested-action");
+
+    btn_row.append(&cancel_btn);
+    btn_row.append(&apply_btn);
+
+    card.append(&heading);
+    card.append(&intro);
+    card.append(&bullets);
+    card.append(&privacy_note);
+    card.append(&files_header);
+    card.append(&list_box);
+    card.append(&error_label);
+    card.append(&btn_row);
+
+    overlay.add_overlay(&card);
+
+    let overlay_cancel = overlay.clone();
+    let card_cancel = card.clone();
+    let mgr_cancel = manager.clone();
+    cancel_btn.connect_clicked(move |_| {
+        overlay_cancel.remove_overlay(&card_cancel);
+        super::refocus_terminal(&mgr_cancel);
+    });
+
+    let overlay_apply = overlay.clone();
+    let card_apply = card.clone();
+    let mgr_apply = manager.clone();
+    let cfg_apply = config.clone();
+    let err_apply = error_label.clone();
+    apply_btn.connect_clicked(move |_| {
+        let selected_count = checkboxes.iter().filter(|(_, cb, _)| cb.is_active()).count();
+        if selected_count == 0 && !any_installed {
+            err_apply.set_text("Select at least one AI agent above, or click Not Now / Cancel.");
+            err_apply.set_visible(true);
+            return;
+        }
+
+        for (target, cb, was_installed) in &checkboxes {
+            if cb.is_active() {
+                if let Err(e) = skills::install_target(*target) {
+                    err_apply.set_text(&format!("Failed to write {} skill: {e}", target.display_name()));
+                    err_apply.set_visible(true);
+                    return;
+                }
+            } else if *was_installed
+                && let Err(e) = skills::uninstall_target(*target)
+            {
+                err_apply.set_text(&format!("Failed to remove {} skill: {e}", target.display_name()));
+                err_apply.set_visible(true);
+                return;
+            }
+        }
+
+        {
+            let mut cfg = cfg_apply.borrow_mut();
+            if selected_count > 0 {
+                cfg.agent_skills_status = AgentSkillsStatus::Installed;
+                cfg.agent_skills_version = Some(skills::SKILL_VERSION.to_string());
+            } else {
+                cfg.agent_skills_status = AgentSkillsStatus::Declined;
+                cfg.agent_skills_version = None;
+            }
+            cfg.save();
+        }
+
+        overlay_apply.remove_overlay(&card_apply);
+        super::refocus_terminal(&mgr_apply);
+    });
+
+    attach_escape_dismiss(&card, overlay, manager);
+    apply_btn.grab_focus();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

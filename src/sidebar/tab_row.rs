@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::gio;
-use gtk4::{Box as GtkBox, Button, EventControllerMotion, GestureClick, Label, Orientation, PopoverMenu, Widget};
+use gtk4::{Box as GtkBox, Button, EventControllerMotion, GestureClick, Image, Label, Orientation, PopoverMenu, Widget};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::glib::clone;
@@ -16,9 +16,10 @@ pub struct TabRow {
     active_indicator: GtkBox,
     #[allow(dead_code)]
     content: GtkBox,
-    folder_icon: Label,
+    folder_icon: Image,
     title_label: Label,
     subtitle_label: Label,
+    branch_icon: Image,
     branch_label: Label,
     pr_label: Label,
     status_label: Label,
@@ -52,8 +53,9 @@ impl TabRow {
         let content = GtkBox::new(Orientation::Vertical, 1);
         content.set_hexpand(true);
 
-        let folder_icon = Label::new(Some("\u{f07b}"));
+        let folder_icon = Image::from_icon_name("seemux-folder-symbolic");
         folder_icon.add_css_class("tab-folder-icon");
+        folder_icon.set_valign(gtk4::Align::Center);
         folder_icon.set_visible(false);
 
         let title_label = Label::new(Some(title));
@@ -84,6 +86,11 @@ impl TabRow {
         subtitle_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
         subtitle_label.set_max_width_chars(30);
         subtitle_label.set_visible(false);
+
+        let branch_icon = Image::from_icon_name("seemux-git-branch-symbolic");
+        branch_icon.add_css_class("tab-branch-icon");
+        branch_icon.set_valign(gtk4::Align::Center);
+        branch_icon.set_visible(false);
 
         let branch_label = Label::new(None);
         branch_label.add_css_class("tab-branch");
@@ -147,6 +154,7 @@ impl TabRow {
         pr_label.add_controller(pr_motion);
 
         let branch_row = GtkBox::new(Orientation::Horizontal, 4);
+        branch_row.append(&branch_icon);
         branch_row.append(&branch_label);
         branch_row.append(&pr_label);
 
@@ -186,6 +194,7 @@ impl TabRow {
             folder_icon,
             title_label,
             subtitle_label,
+            branch_icon,
             branch_label,
             pr_label,
             status_label,
@@ -283,7 +292,7 @@ impl TabRow {
     pub fn update_cwd(&self, folder_name: &str, display_path: &str) {
         *self.auto_title.borrow_mut() = folder_name.to_string();
         *self.auto_tooltip.borrow_mut() = display_path.to_string();
-        self.folder_icon.set_text("\u{f07b}");
+        self.folder_icon.set_icon_name(Some("seemux-folder-symbolic"));
         self.folder_icon.set_visible(true);
         self.apply_displayed_title();
 
@@ -295,12 +304,13 @@ impl TabRow {
     pub fn set_browser_display(&self, title: &str, url: &str) {
         *self.auto_title.borrow_mut() = title.to_string();
         *self.auto_tooltip.borrow_mut() = title.to_string();
-        self.folder_icon.set_text("\u{f0ac}");
+        self.folder_icon.set_icon_name(Some("seemux-globe-symbolic"));
         self.folder_icon.set_visible(true);
         self.apply_displayed_title();
         self.subtitle_label.set_text(url);
         self.subtitle_label.set_tooltip_text(Some(url));
         self.subtitle_label.set_visible(true);
+        self.branch_icon.set_visible(false);
         self.branch_label.set_visible(false);
         self.pr_label.set_visible(false);
     }
@@ -309,7 +319,8 @@ impl TabRow {
         match branch {
             Some(b) if !b.is_empty() => {
                 *self.branch.borrow_mut() = Some(b.to_string());
-                self.branch_label.set_text(&format!("\u{e0a0} {b}")); // git branch icon
+                self.branch_icon.set_visible(true);
+                self.branch_label.set_text(b);
                 self.branch_label.set_tooltip_text(Some(b));
                 self.branch_label.set_visible(true);
             }
@@ -317,6 +328,7 @@ impl TabRow {
                 *self.branch.borrow_mut() = None;
                 *self.pr_number.borrow_mut() = None;
                 *self.pr_url.borrow_mut() = None;
+                self.branch_icon.set_visible(false);
                 self.branch_label.set_tooltip_text(None);
                 self.branch_label.set_visible(false);
                 self.pr_label.set_visible(false);

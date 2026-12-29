@@ -162,6 +162,8 @@ seemux send --session "$SID" --newline "ls -la"   # Send text to a session/pane
 seemux send-key --session "$SID" ctrl+c           # Send named keys (enter, ctrl+c, esc, up, ...)
 seemux read-screen --session "$SID" --lines 80 --scrollback
 seemux notify --title "Build" --body "All tests passed" --status completed
+seemux skills status                              # Inspect or opt-in manage global AI agent skill
+seemux skills install                             # Install skill for detected agents (or --agent claude)
 ```
 
 ### Multi-Session Split Screen
@@ -214,21 +216,13 @@ Claude Code ──hooks──▶ seemux-hook.sh ──Unix socket (JSON-RPC 2.0)
 
 When you restart `seemux`, active **Claude Code** and **OpenCode** sessions are restored automatically in their original working directories (and Git worktrees), preserving CLI flags such as `--dangerously-skip-permissions`.
 
-You can customize the wrapper command used to resume each agent provider via `[agent_commands]` in `~/.config/seemux/config.toml`:
+By default, session resume invokes the detected agent binary directly (`claude`, `opencode`, `pi`). If you run agents through a custom launcher or wrapper, override `[agent_commands]` in `~/.config/seemux/config.toml`:
 
 ```toml
-# Default in v2.2.0 (uses the `mia launch` wrapper):
 [agent_commands]
-claude = "mia launch claude"
-opencode = "mia launch opencode"
+# claude = "my-wrapper claude"
+# opencode = "my-wrapper opencode"
 ```
-
-> **Using standard `claude` or `opencode` without `mia`?** Override `[agent_commands]` in `~/.config/seemux/config.toml` so session resume invokes the binaries directly:
-> ```toml
-> [agent_commands]
-> claude = "claude"
-> opencode = "opencode"
-> ```
 
 ### Agent Teams & Pi Extension
 
@@ -348,10 +342,10 @@ auto_trust_resumed_claude_dirs = true # Ensure resumed Claude dirs have hasTrust
 agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams
 # worktree_base_dir = "~/.local/share/seemux/worktrees"
 
-# Optional per-provider launch commands for session resume
-[agent_commands]
-claude = "claude"                  # Default in v2.2.0: "mia launch claude"
-opencode = "opencode"              # Default in v2.2.0: "mia launch opencode"
+# Optional per-provider launch command overrides for session resume (empty by default)
+# [agent_commands]
+# claude = "my-wrapper claude"
+# opencode = "my-wrapper opencode"
 ```
 
 ### File Locations

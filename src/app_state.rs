@@ -5,19 +5,39 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use gtk4::glib;
+use gtk4::prelude::*;
 
 use crate::config::{self, Config};
+use crate::notifications::NotificationStore;
 use crate::notifications::hook_server::{HookServer, SocketMessage};
 use crate::session::manager::SessionManager;
+use crate::sidebar::Sidebar;
 use crate::theme;
 use crate::toplevel_monitor::{ToplevelEvent, ToplevelMonitor};
 
 const ZOOM_SAVE_DEBOUNCE_MS: u64 = 500;
 
+struct WindowRegistration {
+    manager: Weak<RefCell<SessionManager>>,
+    sidebar: Weak<Sidebar>,
+    notification_store: Weak<RefCell<NotificationStore>>,
+    window: glib::WeakRef<gtk4::ApplicationWindow>,
+    check_window_visible: bool,
+}
+
+/// Upgraded strong handles for a live window registered with [`AppState`].
+pub struct LiveWindow {
+    pub manager: Rc<RefCell<SessionManager>>,
+    pub sidebar: Rc<Sidebar>,
+    pub notification_store: Rc<RefCell<NotificationStore>>,
+    pub window: gtk4::ApplicationWindow,
+    pub check_window_visible: bool,
+}
+
 /// Shared application state across all windows.
 pub struct AppState {
     pub config: Rc<RefCell<Config>>,
-    /// The socket message receiver — taken by the first window that sets up polling.
+    /// The socket message receiver — taken once by the shared polling loop.
     pub hook_rx: RefCell<Option<mpsc::Receiver<SocketMessage>>>,
     /// Toplevel events from the Wayland foreign-toplevel-list protocol — taken
     /// by the quake window to detect external dialogs.
@@ -30,6 +50,10 @@ pub struct AppState {
     /// Weak handles to every live window's SessionManager so global zoom updates
     /// apply to all open terminals across normal, secondary, and dropdown windows.
     managers: RefCell<Vec<Weak<RefCell<SessionManager>>>>,
+    /// Weak handles to every live window registered for socket hook & CLI command routing.
+    windows: RefCell<Vec<WindowRegistration>>,
+    /// Retained handle to the dropdown window (for `app.dropdown.toggle` and visibility checks).
+    dropdown: RefCell<Option<Rc<crate::dropdown::DropdownWindow>>>,
     zoom_save_source: Rc<Cell<Option<glib::SourceId>>>,
 }
 
@@ -42,8 +66,14 @@ impl AppState {
         let socket_path = hook_server.socket_path().clone();
         let hook_rx = hook_server.start();
 
+        // Always expose this running binary/AppImage as `$XDG_RUNTIME_DIR/<inst>/bin/seemux`
+        // so terminals inside AppImages or parallel launchers always invoke the matching CLI.
+        crate::runtime::deploy_cli_shim();
+
         if config.borrow().agent_teams_shim {
             crate::runtime::deploy_tmux_shim();
+        } else {
+            crate::runtime::remove_tmux_shim();
         }
 
         let toplevel_rx = if quake { ToplevelMonitor::start() } else { None };
@@ -57,6 +87,8 @@ impl AppState {
             _hook_server: hook_server,
             theme_provider: RefCell::new(None),
             managers: RefCell::new(Vec::new()),
+            windows: RefCell::new(Vec::new()),
+            dropdown: RefCell::new(None),
             zoom_save_source: Rc::new(Cell::new(None)),
         }
     }
@@ -69,6 +101,68 @@ impl AppState {
         let mut managers = self.managers.borrow_mut();
         managers.retain(|w| w.upgrade().is_some());
         managers.push(Rc::downgrade(manager));
+    }
+
+    /// Register a window so incoming socket hooks and programmatic CLI commands
+    /// route to it even when multiple windows share the same seemux instance.
+    pub fn register_window(
+        &self,
+        manager: &Rc<RefCell<SessionManager>>,
+        sidebar: &Rc<Sidebar>,
+        notification_store: &Rc<RefCell<NotificationStore>>,
+        window: &gtk4::ApplicationWindow,
+        dropdown: Option<Rc<crate::dropdown::DropdownWindow>>,
+        check_window_visible: bool,
+    ) {
+        if let Some(dd) = dropdown {
+            *self.dropdown.borrow_mut() = Some(dd);
+        }
+
+        let mut windows = self.windows.borrow_mut();
+        windows.retain(|entry| {
+            entry.manager.upgrade().is_some()
+                && entry.sidebar.upgrade().is_some()
+                && entry.notification_store.upgrade().is_some()
+                && entry.window.upgrade().is_some()
+        });
+        windows.push(WindowRegistration {
+            manager: Rc::downgrade(manager),
+            sidebar: Rc::downgrade(sidebar),
+            notification_store: Rc::downgrade(notification_store),
+            window: window.downgrade(),
+            check_window_visible,
+        });
+    }
+
+    /// Return upgraded handles to all currently live windows, pruning closed ones.
+    pub fn live_windows(&self) -> Vec<LiveWindow> {
+        let mut windows = self.windows.borrow_mut();
+        let mut live = Vec::with_capacity(windows.len());
+        windows.retain(|entry| {
+            match (
+                entry.manager.upgrade(),
+                entry.sidebar.upgrade(),
+                entry.notification_store.upgrade(),
+                entry.window.upgrade(),
+            ) {
+                (Some(manager), Some(sidebar), Some(notification_store), Some(window)) => {
+                    live.push(LiveWindow {
+                        manager,
+                        sidebar,
+                        notification_store,
+                        window,
+                        check_window_visible: entry.check_window_visible,
+                    });
+                    true
+                }
+                _ => false,
+            }
+        });
+        live
+    }
+
+    pub fn dropdown(&self) -> Option<Rc<crate::dropdown::DropdownWindow>> {
+        self.dropdown.borrow().clone()
     }
 
     pub fn adjust_zoom(&self, delta_steps: i32) {
@@ -131,7 +225,7 @@ impl AppState {
         self.zoom_save_source.set(Some(source_id));
     }
 
-    /// Take the socket message receiver (first window claims it).
+    /// Take the socket message receiver (first window starts the shared dispatcher).
     pub fn take_hook_rx(&self) -> Option<mpsc::Receiver<SocketMessage>> {
         self.hook_rx.borrow_mut().take()
     }

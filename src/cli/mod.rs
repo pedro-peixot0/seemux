@@ -173,6 +173,10 @@ fn default_session_from_env() -> Option<String> {
 }
 
 fn dispatch_subcommand(sub: &str, args: &[String], globals: &GlobalOpts) -> Result<(), CliError> {
+    if sub == "skills" {
+        return handle_skills_subcommand(args, globals);
+    }
+
     let socket_path = client::resolve_socket_path(
         globals.socket.as_deref(),
         globals.instance.as_deref(),
@@ -200,8 +204,261 @@ fn dispatch_subcommand(sub: &str, args: &[String], globals: &GlobalOpts) -> Resu
     Ok(())
 }
 
+/// Offline subcommand for inspecting, installing, updating, or removing global AI agent skills.
+fn handle_skills_subcommand(args: &[String], globals: &GlobalOpts) -> Result<(), CliError> {
+    use crate::config::{AgentSkillsStatus, Config};
+    use crate::skills::{self, AgentSkillTarget};
+
+    let action = args.first().map(String::as_str).unwrap_or("status");
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+
+    match action {
+        "show" => {
+            if !rest.is_empty() {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument '{}' for skills show",
+                    rest[0]
+                )));
+            }
+            if globals.json {
+                let payload = serde_json::json!({
+                    "version": skills::SKILL_VERSION,
+                    "content": skills::SKILL_CONTENT,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+                );
+            } else {
+                print!("{}", skills::SKILL_CONTENT);
+            }
+            Ok(())
+        }
+
+        "status" => {
+            if !rest.is_empty() {
+                return Err(CliError::Usage(format!(
+                    "unexpected argument '{}' for skills status",
+                    rest[0]
+                )));
+            }
+            let cfg = Config::load();
+            let targets = skills::inspect_targets(&cfg.claude_aliases);
+            if globals.json {
+                let payload = serde_json::json!({
+                    "consent": cfg.agent_skills_status,
+                    "installed_version": cfg.agent_skills_version,
+                    "bundled_version": skills::SKILL_VERSION,
+                    "targets": targets,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+                );
+            } else {
+                println!(
+                    "AI Agent Skill (bundled v{}, consent: {:?}):",
+                    skills::SKILL_VERSION,
+                    cfg.agent_skills_status
+                );
+                for t in &targets {
+                    let state = if t.installed && t.up_to_date {
+                        "installed"
+                    } else if t.installed {
+                        "outdated"
+                    } else if t.agent_detected {
+                        "detected (not installed)"
+                    } else {
+                        "not detected"
+                    };
+                    println!("  {:<12} {:<26} {}", t.name, state, t.display_path);
+                }
+            }
+            Ok(())
+        }
+
+        "install" => {
+            let mut all = false;
+            let mut explicit: Vec<AgentSkillTarget> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--all" => all = true,
+                    "--agent" | "-a" => {
+                        let raw = take_val(rest, &mut i, "--agent")?;
+                        for item in raw.split(',') {
+                            let target = AgentSkillTarget::parse_id(item).ok_or_else(|| {
+                                CliError::Usage(format!(
+                                    "unknown agent '{item}' (expected: claude, opencode, codex, gemini)"
+                                ))
+                            })?;
+                            if !explicit.contains(&target) {
+                                explicit.push(target);
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "unknown argument '{other}' for skills install"
+                        )));
+                    }
+                }
+                i += 1;
+            }
+
+            let mut cfg = Config::load();
+            let inspected = skills::inspect_targets(&cfg.claude_aliases);
+            let chosen: Vec<AgentSkillTarget> = if !explicit.is_empty() {
+                explicit
+            } else if all {
+                AgentSkillTarget::ALL.to_vec()
+            } else {
+                inspected
+                    .iter()
+                    .filter(|t| t.agent_detected)
+                    .map(|t| t.target)
+                    .collect()
+            };
+
+            if chosen.is_empty() {
+                return Err(CliError::Runtime(
+                    "no supported AI agents detected; pass --agent claude|opencode|codex|gemini or --all"
+                        .to_string(),
+                ));
+            }
+
+            let mut installed_paths = Vec::new();
+            for target in chosen {
+                let path = skills::install_target(target)
+                    .map_err(|e| CliError::Runtime(format!("failed to install for {}: {e}", target.display_name())))?;
+                installed_paths.push(serde_json::json!({
+                    "agent": target.id(),
+                    "name": target.display_name(),
+                    "path": path.to_string_lossy(),
+                }));
+            }
+
+            cfg.agent_skills_status = AgentSkillsStatus::Installed;
+            cfg.agent_skills_version = Some(skills::SKILL_VERSION.to_string());
+            cfg.save();
+
+            if globals.json {
+                let payload = serde_json::json!({
+                    "version": skills::SKILL_VERSION,
+                    "installed": installed_paths,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+                );
+            } else {
+                for entry in &installed_paths {
+                    println!(
+                        "Installed seemux skill for {}: {}",
+                        entry["name"].as_str().unwrap_or(""),
+                        entry["path"].as_str().unwrap_or(""),
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        "uninstall" | "remove" => {
+            let mut explicit: Vec<AgentSkillTarget> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--agent" | "-a" => {
+                        let raw = take_val(rest, &mut i, "--agent")?;
+                        for item in raw.split(',') {
+                            let target = AgentSkillTarget::parse_id(item).ok_or_else(|| {
+                                CliError::Usage(format!(
+                                    "unknown agent '{item}' (expected: claude, opencode, codex, gemini)"
+                                ))
+                            })?;
+                            if !explicit.contains(&target) {
+                                explicit.push(target);
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(CliError::Usage(format!(
+                            "unknown argument '{other}' for skills uninstall"
+                        )));
+                    }
+                }
+                i += 1;
+            }
+
+            let targets: Vec<AgentSkillTarget> = if explicit.is_empty() {
+                AgentSkillTarget::ALL.to_vec()
+            } else {
+                explicit
+            };
+
+            let mut removed = Vec::new();
+            for target in targets {
+                match skills::uninstall_target(target) {
+                    Ok(true) => removed.push(target.id().to_string()),
+                    Ok(false) => {}
+                    Err(e) => {
+                        return Err(CliError::Runtime(format!(
+                            "failed to remove skill for {}: {e}",
+                            target.display_name()
+                        )));
+                    }
+                }
+            }
+
+            let mut cfg = Config::load();
+            let remaining = skills::inspect_targets(&cfg.claude_aliases)
+                .into_iter()
+                .any(|t| t.installed);
+            if !remaining {
+                cfg.agent_skills_status = AgentSkillsStatus::Declined;
+                cfg.agent_skills_version = None;
+                cfg.save();
+            }
+
+            if globals.json {
+                let payload = serde_json::json!({ "removed": removed });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string())
+                );
+            } else if removed.is_empty() {
+                println!("No installed seemux skills found.");
+            } else {
+                println!("Removed seemux skill for: {}", removed.join(", "));
+            }
+            Ok(())
+        }
+
+        other => Err(CliError::Usage(format!(
+            "unknown skills action '{other}' (expected: status, install, uninstall, show)"
+        ))),
+    }
+}
+
 /// Pure function mapping a CLI subcommand + args into `(rpc_method, rpc_params)`.
 fn build_rpc_call(
+    sub: &str,
+    args: &[String],
+    env_session_id: Option<&str>,
+) -> Result<(String, serde_json::Value), CliError> {
+    let (method, mut params) = build_rpc_call_inner(sub, args, env_session_id)?;
+    if let Some(caller) = env_session_id.map(str::trim).filter(|s| !s.is_empty())
+        && let Some(obj) = params.as_object_mut()
+    {
+        obj.insert(
+            "caller_session_id".to_string(),
+            serde_json::Value::String(caller.to_string()),
+        );
+    }
+    Ok((method, params))
+}
+
+fn build_rpc_call_inner(
     sub: &str,
     args: &[String],
     env_session_id: Option<&str>,
@@ -791,7 +1048,9 @@ SUBCOMMANDS:
                        [--lines <N>] [--scrollback]
   notify [--session <id>] [--title <t>] [--body <b>]      Send a notification / update status pill
          [--status running|needs-input|completed|error|idle] [--force]
-  notifications [--session <id>] [--clear]          List or clear session notifications",
+  notifications [--session <id>] [--clear]          List or clear session notifications
+  skills [status|show|install|uninstall]            Inspect or opt-in manage global AI agent skill
+         [--agent claude,opencode,codex,gemini] [--all]",
         env!("CARGO_PKG_VERSION"),
     );
 }
@@ -870,5 +1129,17 @@ mod tests {
     fn build_rpc_call_rejects_unknown_subcommand() {
         let err = build_rpc_call("bogus-cmd", &[], None).unwrap_err();
         assert!(matches!(err, CliError::Usage(_)));
+    }
+
+    #[test]
+    fn build_rpc_call_propagates_caller_session_id_for_multi_window_routing() {
+        let (_, params) = build_rpc_call("new", &[s("--title"), s("api")], Some("win2-sid")).unwrap();
+        assert_eq!(params["caller_session_id"], "win2-sid");
+
+        let (_, list_params) = build_rpc_call("list", &[], Some("win2-sid")).unwrap();
+        assert_eq!(list_params["caller_session_id"], "win2-sid");
+
+        let (_, external_params) = build_rpc_call("new", &[s("--title"), s("api")], None).unwrap();
+        assert!(external_params.get("caller_session_id").is_none());
     }
 }

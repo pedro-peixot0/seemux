@@ -117,6 +117,9 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     sidebar.connect_new_group(move || create_group_btn());
 
+    // Wire "AI Agent Integration Skill" sidebar header button
+    wire_agent_skills_button(&sidebar, &overlay, &manager, &config);
+
     // Create dropdown window (shown via `seemux toggle` CLI command)
     let dropdown = Rc::new(crate::dropdown::DropdownWindow::new(app, state));
 
@@ -173,6 +176,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
 
     setup_update_check(app, state, &sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&manager, true);
+    schedule_agent_skills_prompt(&overlay, &manager, &config);
 }
 
 pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
@@ -290,6 +294,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     let create_group_btn = create_group.clone();
     dropdown.sidebar.connect_new_group(move || create_group_btn());
+    wire_agent_skills_button(&dropdown.sidebar, &dropdown.overlay, &dropdown.manager, &state.config);
 
     // Keyboard shortcuts
     let on_new_tab = make_new_tab_action(&dropdown.manager, &dropdown.sidebar, &dropdown.notification_store);
@@ -415,9 +420,63 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     setup_update_check(app, state, &dropdown.sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&dropdown.manager, false);
+    schedule_agent_skills_prompt(&dropdown.overlay, &dropdown.manager, &state.config);
 
     // Present the window off-screen, ready for the first toggle
     dropdown.present_hidden();
+}
+
+/// Wire the sidebar header button so users can inspect, install, or remove
+/// the optional global AI coding agent skill at any time.
+fn wire_agent_skills_button(
+    sidebar: &Rc<Sidebar>,
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    config: &Rc<RefCell<crate::config::Config>>,
+) {
+    let ov = overlay.clone();
+    let mgr = manager.clone();
+    let cfg = config.clone();
+    sidebar.connect_agent_skills(move || {
+        dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, false, false);
+    });
+}
+
+/// Offer the transparent, strictly opt-in AI Agent Integration Skill dialog once on startup
+/// for both fresh installs and existing users upgrading from older versions, or when an
+/// opted-in installation has a bundled skill update available.
+fn schedule_agent_skills_prompt(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    config: &Rc<RefCell<crate::config::Config>>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PROMPT_CHECKED: AtomicBool = AtomicBool::new(false);
+
+    if PROMPT_CHECKED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+
+    let ov = overlay.clone();
+    let mgr = manager.clone();
+    let cfg = config.clone();
+
+    glib::timeout_add_local_once(Duration::from_millis(450), move || {
+        let (status, aliases) = {
+            let c = cfg.borrow();
+            (c.agent_skills_status, c.claude_aliases.clone())
+        };
+        let targets = crate::skills::inspect_targets(&aliases);
+        match crate::skills::evaluate_startup_prompt(status, &targets) {
+            crate::skills::StartupPrompt::None => {}
+            crate::skills::StartupPrompt::OfferInstall => {
+                dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, true, false);
+            }
+            crate::skills::StartupPrompt::OfferUpdate => {
+                dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, true, true);
+            }
+        }
+    });
 }
 
 /// Check GitHub Releases once on startup and show a discreet sidebar banner if a newer version exists.

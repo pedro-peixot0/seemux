@@ -53,6 +53,7 @@ pub struct Sidebar {
 
     // Sidebar collapse state
     header_row: GtkBox,
+    agent_skills_btn: Button,
     collapsed: Rc<Cell<bool>>,
     collapsed_bar: CollapsedBar,
     pub(crate) expanded_width: Cell<i32>,
@@ -106,7 +107,7 @@ impl Sidebar {
         container.add_css_class("sidebar");
         container.set_width_request(EXPANDED_MIN_WIDTH);
 
-        // Header row: "Sessions" label (hidden when collapsed)
+        // Header row: "Sessions" label + AI Agent Skills button (hidden when collapsed)
         let header_row = GtkBox::new(Orientation::Horizontal, 4);
         header_row.add_css_class("sidebar-header-row");
 
@@ -115,7 +116,14 @@ impl Sidebar {
         sessions_header.set_xalign(0.0);
         sessions_header.set_hexpand(true);
 
+        let agent_skills_btn = Button::from_icon_name("seemux-agent-symbolic");
+        agent_skills_btn.add_css_class("sidebar-header-btn");
+        agent_skills_btn.set_tooltip_text(Some("AI Agent Integration Skill\u{2026}"));
+        agent_skills_btn.set_valign(gtk4::Align::Center);
+        agent_skills_btn.set_can_focus(false);
+
         header_row.append(&sessions_header);
+        header_row.append(&agent_skills_btn);
 
         let scroll = ScrolledWindow::new();
         scroll.set_vexpand(true);
@@ -240,6 +248,7 @@ impl Sidebar {
             on_tab_moved,
             on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
+            agent_skills_btn,
             collapsed: collapsed.clone(),
             collapsed_bar,
             expanded_width: Cell::new(0), // set by wire_sidebar_collapse
@@ -1132,6 +1141,10 @@ impl Sidebar {
 
     pub fn connect_new_group<F: Fn() + 'static>(&self, f: F) {
         self.new_group_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn connect_agent_skills<F: Fn() + 'static>(&self, f: F) {
+        self.agent_skills_btn.connect_clicked(move |_| f());
     }
 
     pub fn add_group(

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#bebebe" d="M2 2.5A1.5 1.5 0 0 0 .5 4v8.5A1.5 1.5 0 0 0 2 14h12a1.5 1.5 0 0 0 1.5-1.5V6A1.5 1.5 0 0 0 14 4.5H8.31l-1.4-1.54A1.5 1.5 0 0 0 5.8 2.5H2zm0 1.5h3.8l1.4 1.54c.28.3.68.46 1.1.46H14v6.5H2V4z"/>
+</svg>

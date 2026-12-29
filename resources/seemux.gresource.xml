@@ -2,5 +2,9 @@
 <gresources>
   <gresource prefix="/com/asermax/seemux">
     <file>style.css</file>
+    <file>icons/scalable/actions/seemux-folder-symbolic.svg</file>
+    <file>icons/scalable/actions/seemux-globe-symbolic.svg</file>
+    <file>icons/scalable/actions/seemux-git-branch-symbolic.svg</file>
+    <file>icons/scalable/actions/seemux-agent-symbolic.svg</file>
   </gresource>
 </gresources>
