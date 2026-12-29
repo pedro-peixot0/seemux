@@ -2,6 +2,23 @@
 
 <!-- version list -->
 
+## v2.6.0 (2026-12-29)
+
+### Features
+
+- **skills**: Add strictly opt-in, transparent global AI coding agent skill (`SKILL.md` for Claude Code, OpenCode, Codex CLI, and Gemini CLI, gated on `$SEEMUX_SOCKET`) with upgrade-aware one-time onboarding dialog showing exact file paths, sidebar header management button, and offline CLI (`seemux skills status|show|install|uninstall`)
+  ([`2d136f0`](https://github.com/pedro-peixot0/seemux/commit/2d136f0))
+
+### Bug Fixes
+
+- **sidebar**: Replace Nerd Font / Powerline Private Use Area glyphs (`U+F07B`, `U+F0AC`, `U+E0A0`) with embedded GTK4 symbolic SVG icons via `seemux.gresource` so folder, browser, and git branch icons render crisply on every Linux system and AppImage without tofu boxes, and add missing `.tab-subtitle` CSS styling for compact muted path subtitles
+  ([`2d136f0`](https://github.com/pedro-peixot0/seemux/commit/2d136f0))
+- **runtime**: Deploy a per-instance `$XDG_RUNTIME_DIR/<inst>/bin/seemux` symlink (preferring `$APPIMAGE` when running from an AppImage) prepended to terminal `PATH` so parallel launchers and AppImages always invoke the matching `seemux` CLI binary, and route socket hooks and CLI commands across all open windows (`Ctrl+Shift+N`) via `AppState` and `caller_session_id`
+  ([`2d136f0`](https://github.com/pedro-peixot0/seemux/commit/2d136f0))
+- **config**: Remove hardcoded `mia launch` wrapper defaults from `[agent_commands]` so session resume invokes standard `claude`/`opencode`/`pi` binaries out of the box unless overridden in `config.toml`
+  ([`2d136f0`](https://github.com/pedro-peixot0/seemux/commit/2d136f0))
+
+
 ## v2.5.0 (2026-12-29)
 
 ### Features

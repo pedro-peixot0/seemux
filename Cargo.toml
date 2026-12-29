@@ -1,6 +1,6 @@
 [package]
 name = "seemux"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2024"
 repository = "https://github.com/pedro-peixot0/seemux"
 default-run = "seemux"
