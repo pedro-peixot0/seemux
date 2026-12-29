@@ -3,6 +3,7 @@ mod dialogs;
 mod hooks;
 mod keyboard;
 mod search_bar;
+mod voice_bar;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -85,9 +86,26 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     );
 
     let search_bar = search_bar::TerminalSearchBar::new(&terminal_overlay, manager.clone());
+    let voice_bar = voice_bar::VoiceOverlayBar::new(
+        &terminal_overlay,
+        &overlay,
+        manager.clone(),
+        sidebar.clone(),
+        config.clone(),
+    );
 
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
-    setup_common(&window, &manager, &sidebar, &notification_store, &stack, &persistence, &tray_handle, &search_bar);
+    setup_common(
+        &window,
+        &manager,
+        &sidebar,
+        &notification_store,
+        &stack,
+        &persistence,
+        &tray_handle,
+        &search_bar,
+        &voice_bar,
+    );
 
     // Quit when all tabs are closed
     let app_clone = app.clone();
@@ -118,7 +136,8 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     sidebar.connect_new_group(move || create_group_btn());
 
-    // Wire "AI Agent Integration Skill" sidebar header button
+    // Wire sidebar header buttons (Voice Dictation + AI Agent Integration Skill)
+    wire_voice_buttons(&sidebar, &voice_bar);
     wire_agent_skills_button(&sidebar, &overlay, &manager, &config);
 
     // Create dropdown window (shown via `seemux toggle` CLI command)
@@ -149,7 +168,17 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         None
     }));
 
-    keyboard::setup_keyboard_shortcuts(&window, state, &manager, &sidebar, &notification_store, &search_bar, on_new_tab, extra_handler);
+    keyboard::setup_keyboard_shortcuts(
+        &window,
+        state,
+        &manager,
+        &sidebar,
+        &notification_store,
+        &search_bar,
+        &voice_bar,
+        on_new_tab,
+        extra_handler,
+    );
     keyboard::setup_zoom_scroll(&window, state);
 
     // Hide tab-index overlays when the window loses focus — the Alt key
@@ -165,7 +194,9 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let persistence_for_close = persistence.clone();
     let app_for_close = app.clone();
     let tray_for_close = tray_handle.clone();
+    let voice_for_close = voice_bar.clone();
     window.connect_close_request(move |_| {
+        voice_for_close.cancel();
         tray_for_close.shutdown();
         persistence_for_close.save_now();
         app_for_close.quit();
@@ -239,6 +270,13 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     );
 
     let search_bar = search_bar::TerminalSearchBar::new(&dropdown.terminal_overlay, dropdown.manager.clone());
+    let voice_bar = voice_bar::VoiceOverlayBar::new(
+        &dropdown.terminal_overlay,
+        &dropdown.overlay,
+        dropdown.manager.clone(),
+        dropdown.sidebar.clone(),
+        state.config.clone(),
+    );
 
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
     setup_common(
@@ -250,6 +288,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &persistence,
         &tray_handle,
         &search_bar,
+        &voice_bar,
     );
 
     // Register hide-dropdown action so open-url can dismiss the dropdown
@@ -295,6 +334,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     let create_group_btn = create_group.clone();
     dropdown.sidebar.connect_new_group(move || create_group_btn());
+    wire_voice_buttons(&dropdown.sidebar, &voice_bar);
     wire_agent_skills_button(&dropdown.sidebar, &dropdown.overlay, &dropdown.manager, &state.config);
 
     // Keyboard shortcuts
@@ -321,6 +361,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &dropdown.sidebar,
         &dropdown.notification_store,
         &search_bar,
+        &voice_bar,
         on_new_tab,
         extra_handler,
     );
@@ -409,7 +450,9 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     // Save session state on close
     let persistence_for_close = persistence.clone();
     let tray_for_close = tray_handle.clone();
+    let voice_for_close = voice_bar.clone();
     dropdown.window().connect_close_request(move |_| {
+        voice_for_close.cancel();
         tray_for_close.shutdown();
         persistence_for_close.save_now();
         glib::Propagation::Proceed
@@ -425,6 +468,20 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     // Present the window off-screen, ready for the first toggle
     dropdown.present_hidden();
+}
+
+/// Wire the sidebar header microphone button: left-click toggles voice dictation,
+/// right-click opens Voice Settings.
+fn wire_voice_buttons(sidebar: &Rc<Sidebar>, voice_bar: &Rc<voice_bar::VoiceOverlayBar>) {
+    let vbar_click = voice_bar.clone();
+    sidebar.connect_voice_dictation(move || {
+        vbar_click.toggle();
+    });
+
+    let vbar_settings = voice_bar.clone();
+    sidebar.connect_voice_settings(move || {
+        vbar_settings.open_settings(false);
+    });
 }
 
 /// Wire the sidebar header button so users can inspect, install, or remove
@@ -586,9 +643,17 @@ fn setup_common(
     persistence: &Rc<StatePersistence>,
     tray_handle: &TrayHandle,
     search_bar: &Rc<search_bar::TerminalSearchBar>,
+    voice_bar: &Rc<voice_bar::VoiceOverlayBar>,
 ) {
     actions::register_tab_actions(window, manager, sidebar, notification_store, persistence);
-    actions::register_terminal_actions(window, manager, sidebar, notification_store, search_bar);
+    actions::register_terminal_actions(
+        window,
+        manager,
+        sidebar,
+        notification_store,
+        search_bar,
+        voice_bar,
+    );
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 

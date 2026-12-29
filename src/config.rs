@@ -69,6 +69,81 @@ pub enum AgentSkillsStatus {
     Declined,
 }
 
+/// Transcription mode for Gemini Live streaming speech-to-text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VoiceTranscriptionMode {
+    /// Gemini Smart transcription: removes disfluencies, resolves spoken self-corrections,
+    /// and applies natural punctuation/formatting.
+    #[default]
+    Smart,
+    /// Literal word-for-word transcription.
+    Verbatim,
+}
+
+impl VoiceTranscriptionMode {
+    pub fn as_api_str(self) -> &'static str {
+        match self {
+            Self::Smart => "SMART",
+            Self::Verbatim => "VERBATIM",
+        }
+    }
+}
+
+pub const DEFAULT_VOICE_MODEL: &str = "gemini-transcribe-live-1";
+pub const DEFAULT_VOICE_POST_PROCESS_MODEL: &str = "gemini-3.5-flash-lite";
+
+/// Configuration for streaming voice-to-text dictation (`[voice]` in `config.toml`).
+///
+/// The Gemini API key is intentionally NOT stored here (see `~/.config/seemux/voice.key`
+/// or `GEMINI_API_KEY` / `SEEMUX_GEMINI_API_KEY` environment variables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Gemini Live transcription model ID (default: `"gemini-transcribe-live-1"`).
+    pub model: String,
+    /// Transcription mode: `"smart"` (default) or `"verbatim"`.
+    pub mode: VoiceTranscriptionMode,
+    /// Optional BCP-47 language hints (e.g. `["pt-BR", "en-US"]`). Empty = auto-detect + code-switching.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub language_codes: Vec<String>,
+    /// Extra domain terms always included in `customVocabulary` (up to 1,000 total with project terms).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_vocabulary: Vec<String>,
+    /// Automatically extract project/repo terms from the active terminal's working directory.
+    #[serde(default = "default_auto_project_vocabulary")]
+    pub auto_project_vocabulary: bool,
+    /// Optional audio input device override (PipeWire target / PulseAudio source / ALSA device).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_device: Option<String>,
+    /// Optional second-pass LLM post-processing before pasting into the focused terminal.
+    #[serde(default)]
+    pub post_process: bool,
+    /// Gemini text model used when `post_process = true` (default: `"gemini-3.5-flash-lite"`).
+    pub post_process_model: String,
+    /// Optional custom system prompt for the LLM post-processing pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_process_prompt: Option<String>,
+}
+
+fn default_auto_project_vocabulary() -> bool { true }
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            model: DEFAULT_VOICE_MODEL.to_string(),
+            mode: VoiceTranscriptionMode::default(),
+            language_codes: Vec::new(),
+            custom_vocabulary: Vec::new(),
+            auto_project_vocabulary: default_auto_project_vocabulary(),
+            audio_device: None,
+            post_process: false,
+            post_process_model: DEFAULT_VOICE_POST_PROCESS_MODEL.to_string(),
+            post_process_prompt: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -122,6 +197,9 @@ pub struct Config {
     /// graphical editors are auto-detected from `$PATH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// Streaming voice-to-text dictation settings (`[voice]`).
+    #[serde(default)]
+    pub voice: VoiceConfig,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -159,6 +237,7 @@ impl Default for Config {
             agent_skills_status: AgentSkillsStatus::default(),
             agent_skills_version: None,
             editor: None,
+            voice: VoiceConfig::default(),
         }
     }
 }
@@ -411,6 +490,17 @@ mod tests {
             agent_skills_status: AgentSkillsStatus::Installed,
             agent_skills_version: Some("1.0.0".to_string()),
             editor: Some("code".to_string()),
+            voice: VoiceConfig {
+                model: "gemini-transcribe-live-1".to_string(),
+                mode: VoiceTranscriptionMode::Verbatim,
+                language_codes: vec!["pt-BR".to_string(), "en-US".to_string()],
+                custom_vocabulary: vec!["seemux".to_string(), "GTK4".to_string()],
+                auto_project_vocabulary: false,
+                audio_device: Some("default".to_string()),
+                post_process: true,
+                post_process_model: "gemini-3.5-flash-lite".to_string(),
+                post_process_prompt: Some("Clean up dictation.".to_string()),
+            },
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -435,6 +525,13 @@ mod tests {
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Installed);
         assert_eq!(parsed.agent_skills_version.as_deref(), Some("1.0.0"));
         assert_eq!(parsed.editor.as_deref(), Some("code"));
+        assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Verbatim);
+        assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
+        assert_eq!(parsed.voice.custom_vocabulary, vec!["seemux", "GTK4"]);
+        assert!(!parsed.voice.auto_project_vocabulary);
+        assert_eq!(parsed.voice.audio_device.as_deref(), Some("default"));
+        assert!(parsed.voice.post_process);
+        assert_eq!(parsed.voice.post_process_prompt.as_deref(), Some("Clean up dictation."));
     }
 
     #[test]
@@ -444,6 +541,11 @@ mod tests {
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Unasked);
         assert_eq!(parsed.agent_skills_version, None);
         assert_eq!(parsed.editor, None);
+        assert_eq!(parsed.voice, VoiceConfig::default());
+        assert_eq!(parsed.voice.model, DEFAULT_VOICE_MODEL);
+        assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Smart);
+        assert!(parsed.voice.auto_project_vocabulary);
+        assert!(!parsed.voice.post_process);
     }
 
     #[test]

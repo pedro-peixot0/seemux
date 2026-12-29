@@ -8,6 +8,7 @@ use gtk4::{
 };
 
 use crate::app::search_bar::TerminalSearchBar;
+use crate::app::voice_bar::VoiceOverlayBar;
 use crate::app_state::AppState;
 use crate::notifications::NotificationStore;
 use crate::session::manager::SessionManager;
@@ -61,6 +62,10 @@ fn is_find_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && shift && !alt && matches!(key, Key::F | Key::f)
 }
 
+fn is_voice_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && shift && !alt && matches!(key, Key::M | Key::m)
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn setup_keyboard_shortcuts(
     window: &ApplicationWindow,
@@ -69,6 +74,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     sidebar: &Rc<Sidebar>,
     notification_store: &Rc<RefCell<NotificationStore>>,
     search_bar: &Rc<TerminalSearchBar>,
+    voice_bar: &Rc<VoiceOverlayBar>,
     on_new_tab: Rc<dyn Fn()>,
     extra_handler: Option<Rc<dyn Fn(Key, bool, bool) -> Option<glib::Propagation>>>,
 ) {
@@ -81,6 +87,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let sidebar_for_keys = sidebar.clone();
     let window_for_keys = window.clone();
     let search_bar_for_keys = search_bar.clone();
+    let voice_bar_for_keys = voice_bar.clone();
 
     key_controller.connect_key_pressed(move |_, key, keycode, modifiers| {
         // Wrap the entire handler in catch_unwind to prevent aborting the process
@@ -89,6 +96,14 @@ pub(crate) fn setup_keyboard_shortcuts(
         let ctrl = modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
         let shift = modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
         let alt = modifiers.contains(gtk4::gdk::ModifierType::ALT_MASK);
+
+        // Give the active voice dictation overlay first chance at Escape / Enter
+        // so those keys never leak into the underlying terminal while dictating.
+        if voice_bar_for_keys.is_active()
+            && voice_bar_for_keys.handle_key_pressed(key, modifiers)
+        {
+            return glib::Propagation::Stop;
+        }
 
         // Translate keycode to the base (unshifted) keysym so Ctrl+Shift+. works
         // regardless of what shifted character the layout produces.
@@ -104,6 +119,7 @@ pub(crate) fn setup_keyboard_shortcuts(
         let is_rename_tab = (!ctrl && !shift && !alt && key == Key::F2)
             || (ctrl && shift && !alt && key == Key::R);
         let is_find = is_find_shortcut(key, ctrl, shift, alt);
+        let is_voice = is_voice_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
         let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
@@ -111,6 +127,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || zoom_action.is_some()
             || is_rename_tab
             || is_find
+            || is_voice
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -156,6 +173,11 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         if is_find {
             search_bar_for_keys.open();
+            return glib::Propagation::Stop;
+        }
+
+        if is_voice {
+            voice_bar_for_keys.toggle();
             return glib::Propagation::Stop;
         }
 
@@ -487,5 +509,15 @@ mod tests {
         assert!(!is_find_shortcut(Key::f, true, false, false));
         assert!(!is_find_shortcut(Key::F, true, false, false));
         assert!(!is_find_shortcut(Key::F, true, true, true));
+    }
+
+    #[test]
+    fn voice_shortcut_matches_ctrl_shift_m_only() {
+        assert!(is_voice_shortcut(Key::M, true, true, false));
+        assert!(is_voice_shortcut(Key::m, true, true, false));
+        // Must NOT intercept Ctrl+M (Enter/CR in terminals) or Alt+Ctrl+Shift+M
+        assert!(!is_voice_shortcut(Key::m, true, false, false));
+        assert!(!is_voice_shortcut(Key::M, true, false, false));
+        assert!(!is_voice_shortcut(Key::M, true, true, true));
     }
 }

@@ -1735,9 +1735,298 @@ pub(crate) fn show_agent_skills_overlay(
     apply_btn.grab_focus();
 }
 
+const GEMINI_API_KEY_URL: &str = "https://aistudio.google.com/apikey";
+
+/// Parse comma/whitespace-separated BCP-47 language codes (e.g. `"pt-BR, en-US"`).
+pub(crate) fn parse_language_codes(raw: &str) -> Vec<String> {
+    raw.split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Centered overlay dialog for configuring Gemini Live streaming voice-to-text:
+/// API key (`~/.config/seemux/voice.key`, mode `0600`), transcription mode (`SMART` vs `VERBATIM`),
+/// language hints, automatic project vocabulary, and optional LLM post-processing.
+pub(crate) fn show_voice_settings_overlay(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    config: &Rc<RefCell<crate::config::Config>>,
+    on_saved: Option<Box<dyn Fn()>>,
+) {
+    use gtk4::{Box as GtkBox, Button, CheckButton, Entry, Label, PasswordEntry};
+
+    use crate::config::VoiceTranscriptionMode;
+    use crate::voice::{audio, credentials};
+
+    let card = create_overlay_card();
+    card.set_width_request(480);
+
+    let heading = Label::new(Some("Voice Dictation (Gemini Live)"));
+    heading.add_css_class("skills-dialog-title");
+    heading.set_xalign(0.0);
+
+    let intro = Label::new(Some(
+        "Real-time streaming speech-to-text powered by Gemini Live (gemini-transcribe-live-1). \
+         Press Ctrl+Shift+M to start or stop; press Enter to paste or Esc to cancel.",
+    ));
+    intro.add_css_class("skills-dialog-body");
+    intro.set_xalign(0.0);
+    intro.set_wrap(true);
+    intro.set_max_width_chars(58);
+
+    // Detected Linux audio capture backend pill
+    let audio_row = GtkBox::new(Orientation::Horizontal, 8);
+    let audio_label = Label::new(Some("Audio capture:"));
+    audio_label.add_css_class("skills-dialog-section");
+    audio_row.append(&audio_label);
+
+    match audio::detect_backend() {
+        Some((backend, _)) => {
+            let badge = Label::new(Some(backend.display_name()));
+            badge.add_css_class("branch-picker-badge");
+            badge.add_css_class("skills-badge--installed");
+            audio_row.append(&badge);
+        }
+        None => {
+            let badge = Label::new(Some("Missing (install pw-record, parecord, or arecord)"));
+            badge.add_css_class("branch-picker-badge");
+            badge.add_css_class("branch-picker-badge--busy");
+            audio_row.append(&badge);
+        }
+    }
+
+    // API Key header + "Get Free Key" browser link button
+    let key_header = GtkBox::new(Orientation::Horizontal, 8);
+    let key_label = Label::new(Some("Gemini API Key"));
+    key_label.add_css_class("skills-dialog-section");
+    key_label.set_xalign(0.0);
+    key_label.set_hexpand(true);
+
+    let get_key_btn = Button::with_label("Get Free Key \u{2197}");
+    get_key_btn.add_css_class("voice-link-btn");
+    get_key_btn.set_tooltip_text(Some("Open Google AI Studio to create a free Gemini API key"));
+    get_key_btn.connect_clicked(move |_| {
+        let _ = gio::AppInfo::launch_default_for_uri(
+            GEMINI_API_KEY_URL,
+            None::<&gio::AppLaunchContext>,
+        );
+    });
+
+    key_header.append(&key_label);
+    key_header.append(&get_key_btn);
+
+    let resolved_key = credentials::load_api_key();
+    let stored_key = credentials::load_stored_api_key();
+    let has_env_key = matches!(
+        resolved_key.as_ref().map(|r| &r.source),
+        Some(credentials::ApiKeySource::EnvVar(_))
+    );
+
+    let key_entry = PasswordEntry::new();
+    key_entry.set_show_peek_icon(true);
+    key_entry.set_placeholder_text(Some("AIza\u{2026} (Free tier available in Google AI Studio)"));
+    if let Some(ref saved) = stored_key {
+        key_entry.set_text(saved);
+    }
+
+    let key_hint_text = match resolved_key.as_ref().map(|r| &r.source) {
+        Some(credentials::ApiKeySource::EnvVar(var)) => format!(
+            "Detected ${var} in your environment. You can leave this blank or save a dedicated key in ~/.config/seemux/voice.key (0600)."
+        ),
+        _ => "Saved locally to ~/.config/seemux/voice.key (chmod 0600) — never written to config.toml."
+            .to_string(),
+    };
+    let key_hint = Label::new(Some(&key_hint_text));
+    key_hint.add_css_class("overlay-muted");
+    key_hint.set_xalign(0.0);
+    key_hint.set_wrap(true);
+    key_hint.set_max_width_chars(58);
+
+    // Transcription mode & options box
+    let opts_box = GtkBox::new(Orientation::Vertical, 6);
+    opts_box.add_css_class("skills-agent-list");
+
+    let current_voice = config.borrow().voice.clone();
+
+    let smart_radio = CheckButton::with_label(
+        "Smart transcription (removes filler words, fixes self-corrections & punctuation)",
+    );
+    let verbatim_radio = CheckButton::with_label("Verbatim transcription (literal word-for-word)");
+    verbatim_radio.set_group(Some(&smart_radio));
+    match current_voice.mode {
+        VoiceTranscriptionMode::Smart => smart_radio.set_active(true),
+        VoiceTranscriptionMode::Verbatim => verbatim_radio.set_active(true),
+    }
+
+    let lang_row = GtkBox::new(Orientation::Horizontal, 8);
+    let lang_label = Label::new(Some("Languages:"));
+    lang_label.add_css_class("skills-dialog-section");
+    let lang_entry = Entry::new();
+    lang_entry.set_hexpand(true);
+    lang_entry.set_placeholder_text(Some("Auto-detect (or e.g. pt-BR, en-US)"));
+    if !current_voice.language_codes.is_empty() {
+        lang_entry.set_text(&current_voice.language_codes.join(", "));
+    }
+    lang_row.append(&lang_label);
+    lang_row.append(&lang_entry);
+
+    let auto_vocab_check = CheckButton::with_label(
+        "Auto-detect project vocabulary (branch, filenames, dependencies)",
+    );
+    auto_vocab_check.set_active(current_voice.auto_project_vocabulary);
+
+    let post_process_check = CheckButton::with_label(&format!(
+        "Extra LLM post-processing pass ({}, +~1s)",
+        current_voice.post_process_model
+    ));
+    post_process_check.set_active(current_voice.post_process);
+
+    opts_box.append(&smart_radio);
+    opts_box.append(&verbatim_radio);
+    opts_box.append(&lang_row);
+    opts_box.append(&auto_vocab_check);
+    opts_box.append(&post_process_check);
+
+    let error_label = Label::new(None);
+    error_label.add_css_class("overlay-error");
+    error_label.set_xalign(0.0);
+    error_label.set_wrap(true);
+    error_label.set_visible(false);
+
+    let btn_row = GtkBox::new(Orientation::Horizontal, 8);
+
+    if stored_key.is_some() {
+        let clear_btn = Button::with_label("Clear Saved Key");
+        clear_btn.add_css_class("destructive-action");
+        let entry_clr = key_entry.clone();
+        let err_clr = error_label.clone();
+        clear_btn.connect_clicked(move |btn| {
+            if let Err(e) = credentials::clear_api_key() {
+                err_clr.set_text(&format!("Failed to clear key: {e}"));
+                err_clr.set_visible(true);
+                return;
+            }
+            entry_clr.set_text("");
+            btn.set_visible(false);
+        });
+        btn_row.append(&clear_btn);
+    }
+
+    let spacer = GtkBox::new(Orientation::Horizontal, 0);
+    spacer.set_hexpand(true);
+    btn_row.append(&spacer);
+
+    let cancel_btn = Button::with_label("Cancel");
+    let save_label = if on_saved.is_some() {
+        "Save & Dictate"
+    } else {
+        "Save"
+    };
+    let save_btn = Button::with_label(save_label);
+    save_btn.add_css_class("suggested-action");
+
+    btn_row.append(&cancel_btn);
+    btn_row.append(&save_btn);
+
+    card.append(&heading);
+    card.append(&intro);
+    card.append(&audio_row);
+    card.append(&key_header);
+    card.append(&key_entry);
+    card.append(&key_hint);
+    card.append(&opts_box);
+    card.append(&error_label);
+    card.append(&btn_row);
+
+    overlay.add_overlay(&card);
+
+    let overlay_cancel = overlay.clone();
+    let card_cancel = card.clone();
+    let mgr_cancel = manager.clone();
+    cancel_btn.connect_clicked(move |_| {
+        overlay_cancel.remove_overlay(&card_cancel);
+        super::refocus_terminal(&mgr_cancel);
+    });
+
+    let on_saved_rc = Rc::new(RefCell::new(on_saved));
+
+    let do_save = {
+        let overlay_save = overlay.clone();
+        let card_save = card.clone();
+        let mgr_save = manager.clone();
+        let cfg_save = config.clone();
+        let key_entry_save = key_entry.clone();
+        let smart_save = smart_radio.clone();
+        let lang_save = lang_entry.clone();
+        let vocab_save = auto_vocab_check.clone();
+        let pp_save = post_process_check.clone();
+        let err_save = error_label.clone();
+        let on_saved_cb = on_saved_rc.clone();
+
+        Rc::new(move || {
+            let entered_key = key_entry_save.text().trim().to_string();
+            if !entered_key.is_empty() {
+                if let Err(e) = credentials::save_api_key(&entered_key) {
+                    err_save.set_text(&format!("Failed to save API key: {e}"));
+                    err_save.set_visible(true);
+                    return;
+                }
+            } else if !has_env_key && on_saved_cb.borrow().is_some() {
+                err_save.set_text(
+                    "Enter a Gemini API key (or set GEMINI_API_KEY in your environment) to start dictating.",
+                );
+                err_save.set_visible(true);
+                key_entry_save.grab_focus();
+                return;
+            }
+
+            {
+                let mut cfg = cfg_save.borrow_mut();
+                cfg.voice.mode = if smart_save.is_active() {
+                    VoiceTranscriptionMode::Smart
+                } else {
+                    VoiceTranscriptionMode::Verbatim
+                };
+                cfg.voice.language_codes = parse_language_codes(&lang_save.text());
+                cfg.voice.auto_project_vocabulary = vocab_save.is_active();
+                cfg.voice.post_process = pp_save.is_active();
+                cfg.save();
+            }
+
+            overlay_save.remove_overlay(&card_save);
+            super::refocus_terminal(&mgr_save);
+
+            if let Some(cb) = on_saved_cb.borrow().as_ref() {
+                cb();
+            }
+        })
+    };
+
+    let save_click = do_save.clone();
+    save_btn.connect_clicked(move |_| save_click());
+
+    let save_activate = do_save.clone();
+    key_entry.connect_activate(move |_| save_activate());
+
+    attach_escape_dismiss(&card, overlay, manager);
+    if stored_key.is_none() && !has_env_key {
+        key_entry.grab_focus();
+    } else {
+        save_btn.grab_focus();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_language_codes_splits_and_trims() {
+        assert_eq!(parse_language_codes(""), Vec::<String>::new());
+        assert_eq!(parse_language_codes("  pt-BR , en-US ; "), vec!["pt-BR", "en-US"]);
+    }
 
     #[test]
     fn normalize_working_dir_handles_empty_and_whitespace() {

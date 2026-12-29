@@ -913,6 +913,181 @@ paned.sidebar-locked > separator {{
     border-color: alpha({accent}, 0.55);
     background-color: alpha({accent}, 0.14);
 }}
+
+/* Floating voice dictation overlay */
+
+.sidebar-header-btn--recording {{
+    color: {status_error};
+    background-color: alpha({status_error}, 0.16);
+}}
+
+.sidebar-header-btn--recording:hover {{
+    color: {status_error};
+    background-color: alpha({status_error}, 0.24);
+}}
+
+.voice-bar {{
+    background-color: {sidebar_bg};
+    border: 1px solid {accent};
+    border-radius: 10px;
+    padding: 8px 12px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}}
+
+.voice-dot {{
+    min-width: 9px;
+    min-height: 9px;
+    border-radius: 999px;
+    background-color: {text_muted};
+}}
+
+.voice-dot--recording {{
+    background-color: {status_error};
+}}
+
+.voice-dot--busy {{
+    background-color: {status_needs_input};
+}}
+
+.voice-dot--error {{
+    background-color: {status_error};
+}}
+
+.voice-status-label {{
+    color: {text_primary};
+    font-size: {fs_12};
+    font-weight: 600;
+}}
+
+.voice-mode-badge {{
+    font-size: {fs_9};
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background-color: alpha({accent}, 0.16);
+    color: {accent};
+}}
+
+.voice-level-bar trough {{
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: {window_bg};
+}}
+
+.voice-level-bar progress {{
+    min-height: 4px;
+    border-radius: 999px;
+    background-color: {accent};
+}}
+
+.voice-timer-label {{
+    color: {text_muted};
+    font-size: {fs_11};
+    font-feature-settings: "tnum";
+}}
+
+.voice-transcript-label {{
+    color: {text_primary};
+    font-size: {fs_12};
+    padding: 6px 10px;
+    background-color: {window_bg};
+    border: 1px solid {separator};
+    border-radius: {rad_6};
+}}
+
+.voice-bar button.voice-bar-btn {{
+    min-width: {sz_20};
+    min-height: {sz_20};
+    padding: 0 {pad_4};
+    border-radius: {rad_4};
+    border: none;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+    font-size: {fs_12};
+}}
+
+.voice-bar button.voice-bar-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.voice-bar button.voice-bar-done-btn {{
+    min-height: {sz_20};
+    padding: 2px 12px;
+    border-radius: {rad_4};
+    border: none;
+    background-image: none;
+    box-shadow: none;
+    background-color: {accent};
+    color: {sidebar_bg};
+    font-size: {fs_11};
+    font-weight: 700;
+}}
+
+.voice-bar button.voice-bar-done-btn:hover {{
+    opacity: 0.9;
+}}
+
+.voice-bar button.voice-bar-done-btn:disabled {{
+    opacity: 0.5;
+}}
+
+.overlay-card button.voice-link-btn {{
+    padding: 2px 10px;
+    min-height: {sz_20};
+    border-radius: {rad_4};
+    border: 1px solid alpha({accent}, 0.5);
+    background-image: none;
+    box-shadow: none;
+    background-color: alpha({accent}, 0.16);
+    color: {accent};
+    font-size: {fs_11};
+    font-weight: 600;
+}}
+
+.overlay-card button.voice-link-btn:hover {{
+    background-color: alpha({accent}, 0.28);
+}}
+
+.overlay-card checkbutton,
+.overlay-card checkbutton label {{
+    color: {text_primary};
+    font-size: 12px;
+}}
+
+.overlay-card entry,
+.overlay-card passwordentry {{
+    background-color: {window_bg};
+    background-image: none;
+    color: {text_primary};
+    caret-color: {accent};
+    border: 1px solid {separator};
+    border-radius: 6px;
+}}
+
+.overlay-card entry text,
+.overlay-card passwordentry text {{
+    color: {text_primary};
+}}
+
+.overlay-card entry:focus-within,
+.overlay-card passwordentry:focus-within {{
+    border-color: {accent};
+}}
+
+.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn) {{
+    background-image: none;
+    background-color: {surface_active};
+    color: {text_primary};
+    border: 1px solid {separator};
+    box-shadow: none;
+}}
+
+.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn):hover {{
+    background-color: {surface_hover};
+}}
 {tab_color_rules}
 "#,
         name = s.name,
@@ -1035,5 +1210,14 @@ mod tests {
         assert!(css.contains("-gtk-icon-size: 10px;"));
         assert!(css.contains(".sidebar-header-btn"));
         assert!(css.contains(".skills-agent-path"));
+    }
+
+    #[test]
+    fn generate_css_includes_voice_overlay_styles() {
+        let css = generate_css(&CATPPUCCIN_MOCHA, 1.0);
+        assert!(css.contains(".voice-bar"));
+        assert!(css.contains(".voice-dot--recording"));
+        assert!(css.contains(".voice-transcript-label"));
+        assert!(css.contains(".sidebar-header-btn--recording"));
     }
 }

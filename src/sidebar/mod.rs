@@ -53,6 +53,7 @@ pub struct Sidebar {
 
     // Sidebar collapse state
     header_row: GtkBox,
+    voice_btn: Button,
     agent_skills_btn: Button,
     collapsed: Rc<Cell<bool>>,
     collapsed_bar: CollapsedBar,
@@ -121,6 +122,14 @@ impl Sidebar {
         sessions_header.set_xalign(0.0);
         sessions_header.set_hexpand(true);
 
+        let voice_btn = Button::from_icon_name("seemux-mic-symbolic");
+        voice_btn.add_css_class("sidebar-header-btn");
+        voice_btn.set_tooltip_text(Some(
+            "Voice Dictation (Ctrl+Shift+M) — Right-click for settings",
+        ));
+        voice_btn.set_valign(gtk4::Align::Center);
+        voice_btn.set_can_focus(false);
+
         let agent_skills_btn = Button::from_icon_name("seemux-agent-symbolic");
         agent_skills_btn.add_css_class("sidebar-header-btn");
         agent_skills_btn.set_tooltip_text(Some("AI Agent Integration Skill\u{2026}"));
@@ -128,6 +137,7 @@ impl Sidebar {
         agent_skills_btn.set_can_focus(false);
 
         header_row.append(&sessions_header);
+        header_row.append(&voice_btn);
         header_row.append(&agent_skills_btn);
 
         let scroll = ScrolledWindow::new();
@@ -253,6 +263,7 @@ impl Sidebar {
             on_tab_moved,
             on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
+            voice_btn,
             agent_skills_btn,
             collapsed: collapsed.clone(),
             collapsed_bar,
@@ -1155,6 +1166,28 @@ impl Sidebar {
 
     pub fn connect_agent_skills<F: Fn() + 'static>(&self, f: F) {
         self.agent_skills_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn connect_voice_dictation<F: Fn() + 'static>(&self, f: F) {
+        self.voice_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn connect_voice_settings<F: Fn() + 'static>(&self, f: F) {
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(3);
+        gesture.connect_released(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            f();
+        });
+        self.voice_btn.add_controller(gesture);
+    }
+
+    pub fn set_voice_recording(&self, recording: bool) {
+        if recording {
+            self.voice_btn.add_css_class("sidebar-header-btn--recording");
+        } else {
+            self.voice_btn.remove_css_class("sidebar-header-btn--recording");
+        }
     }
 
     pub fn add_group(

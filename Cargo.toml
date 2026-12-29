@@ -36,3 +36,5 @@ wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 regex = "1"
 minreq = { version = "2", features = ["https-rustls"] }
 sha2 = "0.10"
+tungstenite = { version = "0.21", features = ["rustls-tls-webpki-roots"] }
+base64 = "0.22"

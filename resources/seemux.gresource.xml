@@ -6,5 +6,6 @@
     <file>icons/scalable/actions/seemux-globe-symbolic.svg</file>
     <file>icons/scalable/actions/seemux-git-branch-symbolic.svg</file>
     <file>icons/scalable/actions/seemux-agent-symbolic.svg</file>
+    <file>icons/scalable/actions/seemux-mic-symbolic.svg</file>
   </gresource>
 </gresources>

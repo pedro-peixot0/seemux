@@ -18,6 +18,7 @@ mod theme;
 mod toplevel_monitor;
 mod tray;
 mod updater;
+mod voice;
 mod worktree;
 
 use std::cell::RefCell;

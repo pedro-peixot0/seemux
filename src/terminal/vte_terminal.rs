@@ -293,6 +293,12 @@ impl VteTerminal {
         self.terminal.paste_clipboard();
     }
 
+    /// Paste arbitrary text into the terminal respecting bracketed paste mode
+    /// (DEC private mode 2004) without sending a trailing Enter key.
+    pub fn paste_text(&self, text: &str) {
+        self.terminal.paste_text(text);
+    }
+
     pub fn has_selection(&self) -> bool {
         self.terminal.has_selection()
     }

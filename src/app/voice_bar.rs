@@ -1,0 +1,539 @@
+//! Floating streaming voice-to-text overlay (`Ctrl+Shift+M`).
+//!
+//! Anchored to the bottom-center of `terminal_overlay` so it works identically
+//! in single-session mode, multi-session split view, and Quake dropdown mode.
+//! Interim hypotheses render live in the overlay while the final cleaned text
+//! is pasted cleanly into the focused `VteTerminal` (via bracketed paste,
+//! without auto-submitting Enter).
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gtk4::gdk::{Key, ModifierType};
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{Align, Box as GtkBox, Button, Label, Orientation, Overlay, ProgressBar};
+
+use crate::config::Config;
+use crate::session::manager::{self, SessionManager};
+use crate::sidebar::Sidebar;
+use crate::terminal::VteTerminal;
+use crate::voice::{self, SessionRequest, VoiceEvent, VoiceSessionHandle};
+
+const POLL_INTERVAL_MS: u64 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VoiceUiState {
+    Idle,
+    Connecting,
+    Listening,
+    Finalizing,
+    PostProcessing,
+    Error,
+}
+
+/// Format an elapsed recording duration as `M:SS`.
+fn format_elapsed(elapsed: Duration) -> String {
+    let total_secs = elapsed.as_secs();
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins}:{secs:02}")
+}
+
+/// Build safe Pango markup displaying finalized text + subtly styled interim hypothesis.
+fn format_transcript_markup(finalized: &str, interim: &str) -> String {
+    let fin = finalized.trim();
+    let int = interim.trim();
+
+    match (fin.is_empty(), int.is_empty()) {
+        (true, true) => {
+            "<span alpha=\"55%\">Speak now\u{2026} press Enter or Ctrl+Shift+M to paste, Esc to cancel</span>"
+                .to_string()
+        }
+        (false, true) => glib::markup_escape_text(fin).to_string(),
+        (true, false) => {
+            let escaped = glib::markup_escape_text(int);
+            format!("<i><span alpha=\"72%\">{escaped}</span></i>")
+        }
+        (false, false) => {
+            let esc_fin = glib::markup_escape_text(fin);
+            let esc_int = glib::markup_escape_text(int);
+            format!("{esc_fin} <i><span alpha=\"72%\">{esc_int}</span></i>")
+        }
+    }
+}
+
+pub(crate) struct VoiceOverlayBar {
+    container: GtkBox,
+    dot: GtkBox,
+    status_label: Label,
+    mode_badge: Label,
+    level_bar: ProgressBar,
+    timer_label: Label,
+    transcript_label: Label,
+    done_btn: Button,
+
+    state: Rc<Cell<VoiceUiState>>,
+    generation: Rc<Cell<u64>>,
+    started_at: Rc<Cell<Option<Instant>>>,
+    session: Rc<RefCell<Option<VoiceSessionHandle>>>,
+    target_terminal: Rc<RefCell<Option<Rc<VteTerminal>>>>,
+
+    dialog_overlay: Overlay,
+    manager: Rc<RefCell<SessionManager>>,
+    sidebar: Rc<Sidebar>,
+    config: Rc<RefCell<Config>>,
+}
+
+impl VoiceOverlayBar {
+    pub(crate) fn new(
+        terminal_overlay: &Overlay,
+        dialog_overlay: &Overlay,
+        manager: Rc<RefCell<SessionManager>>,
+        sidebar: Rc<Sidebar>,
+        config: Rc<RefCell<Config>>,
+    ) -> Rc<Self> {
+        let container = GtkBox::new(Orientation::Vertical, 6);
+        container.add_css_class("voice-bar");
+        container.set_halign(Align::Center);
+        container.set_valign(Align::End);
+        container.set_margin_bottom(14);
+        container.set_margin_start(16);
+        container.set_margin_end(16);
+        container.set_width_request(440);
+        container.set_visible(false);
+
+        // Top header row: status dot + status + mode badge + level meter + timer + controls
+        let header = GtkBox::new(Orientation::Horizontal, 8);
+
+        let dot = GtkBox::new(Orientation::Horizontal, 0);
+        dot.add_css_class("voice-dot");
+        dot.set_valign(Align::Center);
+
+        let status_label = Label::new(Some("Listening"));
+        status_label.add_css_class("voice-status-label");
+        status_label.set_xalign(0.0);
+
+        let mode_badge = Label::new(Some("SMART"));
+        mode_badge.add_css_class("voice-mode-badge");
+        mode_badge.set_valign(Align::Center);
+
+        let level_bar = ProgressBar::new();
+        level_bar.add_css_class("voice-level-bar");
+        level_bar.set_valign(Align::Center);
+        level_bar.set_width_request(64);
+        level_bar.set_fraction(0.0);
+
+        let timer_label = Label::new(Some("0:00"));
+        timer_label.add_css_class("voice-timer-label");
+        timer_label.set_valign(Align::Center);
+
+        let spacer = GtkBox::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        let settings_btn = Button::with_label("\u{2699}");
+        settings_btn.add_css_class("voice-bar-btn");
+        settings_btn.set_tooltip_text(Some("Voice Settings\u{2026}"));
+        settings_btn.set_can_focus(false);
+
+        let done_btn = Button::with_label("Paste");
+        done_btn.add_css_class("voice-bar-done-btn");
+        done_btn.set_tooltip_text(Some("Stop and paste into terminal (Enter / Ctrl+Shift+M)"));
+        done_btn.set_can_focus(false);
+
+        let cancel_btn = Button::with_label("\u{00d7}");
+        cancel_btn.add_css_class("voice-bar-btn");
+        cancel_btn.set_tooltip_text(Some("Cancel dictation (Escape)"));
+        cancel_btn.set_can_focus(false);
+
+        header.append(&dot);
+        header.append(&status_label);
+        header.append(&mode_badge);
+        header.append(&level_bar);
+        header.append(&timer_label);
+        header.append(&spacer);
+        header.append(&settings_btn);
+        header.append(&done_btn);
+        header.append(&cancel_btn);
+
+        // Live transcript preview label
+        let transcript_label = Label::new(None);
+        transcript_label.add_css_class("voice-transcript-label");
+        transcript_label.set_xalign(0.0);
+        transcript_label.set_wrap(true);
+        transcript_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+        transcript_label.set_max_width_chars(68);
+
+        container.append(&header);
+        container.append(&transcript_label);
+        terminal_overlay.add_overlay(&container);
+
+        let bar = Rc::new(Self {
+            container,
+            dot,
+            status_label,
+            mode_badge,
+            level_bar,
+            timer_label,
+            transcript_label,
+            done_btn,
+            state: Rc::new(Cell::new(VoiceUiState::Idle)),
+            generation: Rc::new(Cell::new(0)),
+            started_at: Rc::new(Cell::new(None)),
+            session: Rc::new(RefCell::new(None)),
+            target_terminal: Rc::new(RefCell::new(None)),
+            dialog_overlay: dialog_overlay.clone(),
+            manager,
+            sidebar,
+            config,
+        });
+
+        bar.wire_signals(&settings_btn, &cancel_btn);
+        bar
+    }
+
+    fn wire_signals(self: &Rc<Self>, settings_btn: &Button, cancel_btn: &Button) {
+        let bar_done = Rc::downgrade(self);
+        self.done_btn.connect_clicked(move |_| {
+            if let Some(bar) = bar_done.upgrade() {
+                match bar.state.get() {
+                    VoiceUiState::Connecting | VoiceUiState::Listening => bar.stop_and_paste(),
+                    VoiceUiState::Error => bar.start_recording(),
+                    _ => {}
+                }
+            }
+        });
+
+        let bar_cancel = Rc::downgrade(self);
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(bar) = bar_cancel.upgrade() {
+                bar.cancel();
+            }
+        });
+
+        let bar_settings = Rc::downgrade(self);
+        settings_btn.connect_clicked(move |_| {
+            if let Some(bar) = bar_settings.upgrade() {
+                bar.cancel();
+                bar.open_settings(false);
+            }
+        });
+    }
+
+    /// Whether the voice overlay is currently visible (recording, finalizing, or showing an error).
+    pub(crate) fn is_active(&self) -> bool {
+        self.state.get() != VoiceUiState::Idle
+    }
+
+    /// Handle window-level keys while the voice overlay is active.
+    /// Returns `true` if the key was consumed.
+    pub(crate) fn handle_key_pressed(
+        self: &Rc<Self>,
+        key: Key,
+        modifiers: ModifierType,
+    ) -> bool {
+        let current = self.state.get();
+        if current == VoiceUiState::Idle {
+            return false;
+        }
+
+        let ctrl = modifiers.contains(ModifierType::CONTROL_MASK);
+        let shift = modifiers.contains(ModifierType::SHIFT_MASK);
+        let alt = modifiers.contains(ModifierType::ALT_MASK);
+
+        if key == Key::Escape {
+            self.cancel();
+            return true;
+        }
+
+        if !ctrl && !shift && !alt && matches!(key, Key::Return | Key::KP_Enter) {
+            match current {
+                VoiceUiState::Connecting | VoiceUiState::Listening => {
+                    self.stop_and_paste();
+                    return true;
+                }
+                VoiceUiState::Error => {
+                    self.close_and_refocus();
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
+        false
+    }
+
+    /// Toggle voice dictation: start if idle/error, stop & paste if recording.
+    pub(crate) fn toggle(self: &Rc<Self>) {
+        match self.state.get() {
+            VoiceUiState::Idle | VoiceUiState::Error => self.start_recording(),
+            VoiceUiState::Connecting | VoiceUiState::Listening => self.stop_and_paste(),
+            VoiceUiState::Finalizing | VoiceUiState::PostProcessing => {
+                // Already finalizing — ignore duplicate toggle so we don't drop the transcript.
+            }
+        }
+    }
+
+    /// Open the Voice Dictation settings / API key setup dialog.
+    pub(crate) fn open_settings(self: &Rc<Self>, start_after_save: bool) {
+        let on_saved: Option<Box<dyn Fn()>> = if start_after_save {
+            let weak = Rc::downgrade(self);
+            Some(Box::new(move || {
+                if let Some(bar) = weak.upgrade() {
+                    bar.start_recording();
+                }
+            }))
+        } else {
+            None
+        };
+
+        super::dialogs::show_voice_settings_overlay(
+            &self.dialog_overlay,
+            &self.manager,
+            &self.config,
+            on_saved,
+        );
+    }
+
+    fn start_recording(self: &Rc<Self>) {
+        let Some(resolved) = voice::credentials::load_api_key() else {
+            self.open_settings(true);
+            return;
+        };
+
+        let target = self.manager.borrow().active_terminal_vte();
+        let cwd = target
+            .as_ref()
+            .and_then(|vt| vt.current_directory_uri())
+            .and_then(|uri| manager::path_from_file_uri(&uri))
+            .map(PathBuf::from);
+        *self.target_terminal.borrow_mut() = target;
+
+        let voice_cfg = self.config.borrow().voice.clone();
+        let badge_text = match (voice_cfg.mode, voice_cfg.post_process) {
+            (crate::config::VoiceTranscriptionMode::Smart, true) => "SMART + LLM",
+            (crate::config::VoiceTranscriptionMode::Smart, false) => "SMART",
+            (crate::config::VoiceTranscriptionMode::Verbatim, true) => "VERBATIM + LLM",
+            (crate::config::VoiceTranscriptionMode::Verbatim, false) => "VERBATIM",
+        };
+        self.mode_badge.set_text(badge_text);
+
+        let handle = VoiceSessionHandle::start(SessionRequest {
+            api_key: resolved.key,
+            config: voice_cfg,
+            cwd,
+        });
+        *self.session.borrow_mut() = Some(handle);
+
+        let gen_id = self.generation.get().wrapping_add(1);
+        self.generation.set(gen_id);
+        self.started_at.set(Some(Instant::now()));
+
+        self.set_ui_state(VoiceUiState::Connecting, "Connecting to Gemini\u{2026}");
+        self.transcript_label
+            .set_markup(&format_transcript_markup("", ""));
+        self.level_bar.set_fraction(0.0);
+        self.level_bar.set_visible(true);
+        self.timer_label.set_text("0:00");
+        self.timer_label.set_visible(true);
+        self.done_btn.set_label("Paste");
+        self.done_btn.set_sensitive(true);
+        self.container.set_visible(true);
+        self.sidebar.set_voice_recording(true);
+
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(POLL_INTERVAL_MS), move || {
+            let Some(bar) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if bar.generation.get() != gen_id {
+                return glib::ControlFlow::Break;
+            }
+            bar.poll_session(gen_id)
+        });
+    }
+
+    fn stop_and_paste(&self) {
+        if let Some(ref handle) = *self.session.borrow() {
+            handle.stop();
+        }
+        self.set_ui_state(VoiceUiState::Finalizing, "Finalizing\u{2026}");
+        self.done_btn.set_sensitive(false);
+        self.level_bar.set_fraction(0.0);
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.generation.set(self.generation.get().wrapping_add(1));
+        if let Some(handle) = self.session.borrow_mut().take() {
+            handle.cancel();
+        }
+        self.close_and_refocus();
+    }
+
+    fn close_and_refocus(&self) {
+        self.state.set(VoiceUiState::Idle);
+        self.started_at.set(None);
+        self.container.set_visible(false);
+        self.sidebar.set_voice_recording(false);
+        self.clear_dot_classes();
+
+        let target = self.target_terminal.borrow_mut().take();
+        if let Some(vt) = target {
+            vt.grab_focus();
+        } else {
+            super::refocus_terminal(&self.manager);
+        }
+    }
+
+    fn poll_session(&self, gen_id: u64) -> glib::ControlFlow {
+        if matches!(
+            self.state.get(),
+            VoiceUiState::Connecting | VoiceUiState::Listening
+        ) && let Some(start) = self.started_at.get()
+        {
+            self.timer_label.set_text(&format_elapsed(start.elapsed()));
+        }
+
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        if let Some(ref handle) = *self.session.borrow() {
+            loop {
+                match handle.try_recv() {
+                    Ok(ev) => events.push(ev),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            return glib::ControlFlow::Break;
+        }
+
+        for ev in events {
+            if self.generation.get() != gen_id {
+                return glib::ControlFlow::Break;
+            }
+            match ev {
+                VoiceEvent::Connecting => {
+                    self.set_ui_state(VoiceUiState::Connecting, "Connecting to Gemini\u{2026}");
+                }
+                VoiceEvent::Listening { backend } => {
+                    self.set_ui_state(VoiceUiState::Listening, "Listening");
+                    self.status_label.set_tooltip_text(Some(backend));
+                }
+                VoiceEvent::AudioLevel(level) => {
+                    self.level_bar.set_fraction(f64::from(level));
+                }
+                VoiceEvent::Transcript { finalized, interim } => {
+                    self.transcript_label
+                        .set_markup(&format_transcript_markup(&finalized, &interim));
+                }
+                VoiceEvent::Finalizing => {
+                    self.set_ui_state(VoiceUiState::Finalizing, "Finalizing\u{2026}");
+                    self.done_btn.set_sensitive(false);
+                }
+                VoiceEvent::PostProcessing => {
+                    self.set_ui_state(VoiceUiState::PostProcessing, "Polishing prompt\u{2026}");
+                    self.done_btn.set_sensitive(false);
+                }
+                VoiceEvent::Done(text) => {
+                    self.session.borrow_mut().take();
+                    let target = self
+                        .target_terminal
+                        .borrow_mut()
+                        .take()
+                        .or_else(|| self.manager.borrow().active_terminal_vte());
+
+                    self.state.set(VoiceUiState::Idle);
+                    self.started_at.set(None);
+                    self.container.set_visible(false);
+                    self.sidebar.set_voice_recording(false);
+                    self.clear_dot_classes();
+
+                    if let Some(vt) = target {
+                        vt.grab_focus();
+                        let cleaned = text.trim();
+                        if !cleaned.is_empty() {
+                            vt.paste_text(cleaned);
+                        }
+                    } else {
+                        super::refocus_terminal(&self.manager);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                VoiceEvent::Cancelled => {
+                    self.session.borrow_mut().take();
+                    self.close_and_refocus();
+                    return glib::ControlFlow::Break;
+                }
+                VoiceEvent::Error(msg) => {
+                    self.session.borrow_mut().take();
+                    self.set_ui_state(VoiceUiState::Error, "Voice error");
+                    self.sidebar.set_voice_recording(false);
+                    self.level_bar.set_visible(false);
+                    self.timer_label.set_visible(false);
+                    self.done_btn.set_label("Retry");
+                    self.done_btn.set_sensitive(true);
+                    self.transcript_label.set_text(&msg);
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+
+        if disconnected && self.state.get() != VoiceUiState::Idle {
+            self.session.borrow_mut().take();
+            self.close_and_refocus();
+            return glib::ControlFlow::Break;
+        }
+
+        glib::ControlFlow::Continue
+    }
+
+    fn set_ui_state(&self, next: VoiceUiState, status_text: &str) {
+        self.state.set(next);
+        self.status_label.set_text(status_text);
+        self.clear_dot_classes();
+        match next {
+            VoiceUiState::Connecting | VoiceUiState::Finalizing | VoiceUiState::PostProcessing => {
+                self.dot.add_css_class("voice-dot--busy");
+            }
+            VoiceUiState::Listening => {
+                self.dot.add_css_class("voice-dot--recording");
+            }
+            VoiceUiState::Error => {
+                self.dot.add_css_class("voice-dot--error");
+            }
+            VoiceUiState::Idle => {}
+        }
+    }
+
+    fn clear_dot_classes(&self) {
+        self.dot.remove_css_class("voice-dot--recording");
+        self.dot.remove_css_class("voice-dot--busy");
+        self.dot.remove_css_class("voice-dot--error");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_elapsed_formats_minutes_and_seconds() {
+        assert_eq!(format_elapsed(Duration::from_secs(0)), "0:00");
+        assert_eq!(format_elapsed(Duration::from_secs(7)), "0:07");
+        assert_eq!(format_elapsed(Duration::from_secs(65)), "1:05");
+        assert_eq!(format_elapsed(Duration::from_secs(585)), "9:45");
+    }
+
+    #[test]
+    fn format_transcript_markup_escapes_special_chars() {
+        let markup = format_transcript_markup("Check <Vec<T>> & fn", "refatorar `a & b`");
+        assert!(markup.contains("&lt;Vec&lt;T&gt;&gt; &amp; fn"));
+        assert!(markup.contains("<i><span alpha=\"72%\">refatorar `a &amp; b`</span></i>"));
+    }
+}
