@@ -2,6 +2,14 @@
 
 <!-- version list -->
 
+## v2.10.0 (2026-12-29)
+
+### Features
+
+- **voice**: Relocate the voice-to-text trigger from the top-left sidebar header into a discreet focus-aware + hover-revealed floating microphone button in the bottom-right corner of each terminal pane (1-click focus + dictate on any pane, right-click for Settings → Voice, works in single session, multi-session split, internal pane splits, Quake mode, and collapsed sidebar), dynamically anchor the live `VoiceOverlayBar` to the target pane's bounds with a subtle `.terminal-pane--recording` outline, and add a `voice.show_floating_button` toggle in Settings → Voice
+  ([`ed39ec3`](https://github.com/pedro-peixot0/seemux/commit/ed39ec3))
+
+
 ## v2.9.0 (2026-12-29)
 
 ### Features
