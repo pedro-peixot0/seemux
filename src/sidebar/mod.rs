@@ -72,6 +72,9 @@ pub struct Sidebar {
     update_banner_active: Rc<Cell<bool>>,
     #[allow(clippy::type_complexity)]
     on_update_action: Rc<RefCell<Option<Box<dyn Fn()>>>>,
+
+    // Optional external editor override from config.toml for context menus
+    configured_editor: Rc<RefCell<Option<String>>>,
 }
 
 struct GroupEntry {
@@ -79,6 +82,7 @@ struct GroupEntry {
     name: String,
     working_dir: Option<String>,
     worktree_mode: bool,
+    startup_command: Option<String>,
 }
 
 /// Snapshot of a named group's persisted state.
@@ -88,6 +92,7 @@ pub struct GroupSnapshot {
     pub collapsed: bool,
     pub working_dir: Option<String>,
     pub worktree_mode: bool,
+    pub startup_command: Option<String>,
 }
 
 /// Where a newly registered group lands in the sidebar's group list.
@@ -261,12 +266,17 @@ impl Sidebar {
             update_banner_btn,
             update_banner_active,
             on_update_action,
+            configured_editor: Rc::new(RefCell::new(None)),
         };
 
         sidebar.setup_header_drop_target(&sessions_header, DEFAULT_GROUP);
         sidebar.setup_list_fallback_drop_target(&default_list, DEFAULT_GROUP);
         sidebar.setup_groups_header_drop_target();
         sidebar
+    }
+
+    pub fn set_configured_editor(&self, editor: Option<String>) {
+        *self.configured_editor.borrow_mut() = editor;
     }
 
     pub fn set_on_tab_moved<F: Fn(String, String, i32) + 'static>(&self, f: F) {
@@ -1087,7 +1097,7 @@ impl Sidebar {
 
     pub fn setup_context_menu(&self, session_id: &str) {
         if let Some((row, _)) = self.rows.borrow().get(session_id) {
-            row.setup_context_menu(session_id);
+            row.setup_context_menu(session_id, self.configured_editor.clone());
         }
     }
 
@@ -1156,7 +1166,7 @@ impl Sidebar {
     ) {
         let group_widget = TabGroupWidget::new(id, name);
         group_widget.set_working_dir(working_dir);
-        group_widget.setup_context_menu(id);
+        group_widget.setup_context_menu(id, self.configured_editor.clone());
         group_widget.setup_drag_source(self.dragging_group_id.clone());
 
         // Refresh aggregated header indicators when toggling group collapse
@@ -1227,6 +1237,7 @@ impl Sidebar {
             name: name.to_string(),
             working_dir: working_dir.map(|s| s.to_string()),
             worktree_mode: false,
+            startup_command: None,
         });
         self.group_widgets.borrow_mut().insert(id.to_string(), Rc::new(group_widget));
 
@@ -1324,6 +1335,7 @@ impl Sidebar {
                 collapsed,
                 working_dir: g.working_dir.clone(),
                 worktree_mode: g.worktree_mode,
+                startup_command: g.startup_command.clone(),
             }
         }).collect()
     }
@@ -1467,6 +1479,28 @@ impl Sidebar {
 
         if let Some(widget) = self.group_widgets.borrow().get(group_id) {
             widget.set_worktree_mode(effective);
+        }
+    }
+
+    pub fn group_startup_command(&self, group_id: &str) -> Option<String> {
+        self.groups
+            .borrow()
+            .iter()
+            .find(|g| g.id == group_id)
+            .and_then(|g| g.startup_command.clone())
+    }
+
+    pub fn set_group_startup_command(&self, group_id: &str, command: Option<&str>) {
+        let normalized = command
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        if let Some(entry) = self.groups.borrow_mut().iter_mut().find(|g| g.id == group_id) {
+            entry.startup_command = normalized.clone();
+        }
+
+        if let Some(widget) = self.group_widgets.borrow().get(group_id) {
+            widget.set_startup_command(normalized.as_deref());
         }
     }
 }

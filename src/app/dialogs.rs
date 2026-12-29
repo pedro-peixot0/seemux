@@ -278,7 +278,7 @@ fn show_entry_overlay<F: Fn(String) + 'static>(
     );
 }
 
-pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'static>(
+pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<String>) + 'static>(
     overlay: &Overlay,
     manager: &Rc<RefCell<SessionManager>>,
     on_create: F,
@@ -286,7 +286,7 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
     use gtk4::{Box as GtkBox, Button, CheckButton, Entry, Label};
 
     let card = create_overlay_card();
-    card.set_width_request(360);
+    card.set_width_request(380);
 
     let name_label = Label::new(Some("Group name:"));
     name_label.set_xalign(0.0);
@@ -308,6 +308,12 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
         "e.g. ~/projects/app",
         &error_label,
     );
+
+    let cmd_label = Label::new(Some("Startup command for new tabs (optional):"));
+    cmd_label.set_xalign(0.0);
+
+    let cmd_entry = Entry::new();
+    cmd_entry.set_placeholder_text(Some("e.g. claude, opencode, npm run dev"));
 
     let worktree_check = CheckButton::with_label("Create a Git worktree for each new tab");
     worktree_check.set_sensitive(false);
@@ -335,6 +341,8 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
     card.append(&name_entry);
     card.append(&dir_label);
     card.append(&dir_row);
+    card.append(&cmd_label);
+    card.append(&cmd_entry);
     card.append(&worktree_check);
     card.append(&error_label);
     card.append(&btn_box);
@@ -354,6 +362,7 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
         let card = card.clone();
         let name_entry = name_entry.clone();
         let dir_entry = dir_entry.clone();
+        let cmd_entry = cmd_entry.clone();
         let worktree_check = worktree_check.clone();
         let error_label = error_label.clone();
         let on_create = Rc::new(on_create);
@@ -377,9 +386,19 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
                 }
             };
 
+            let startup_cmd = {
+                let raw = cmd_entry.text();
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            };
+
             let worktree_mode = working_dir.is_some() && worktree_check.is_active();
             overlay.remove_overlay(&card);
-            on_create(name, working_dir, worktree_mode);
+            on_create(name, working_dir, worktree_mode, startup_cmd);
             if !worktree_mode {
                 super::refocus_terminal(&mgr);
             }
@@ -392,10 +411,41 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool) + 'stat
     let submit_name = submit.clone();
     name_entry.connect_activate(move |_| submit_name());
 
-    dir_entry.connect_activate(move |_| submit());
+    let submit_dir = submit.clone();
+    dir_entry.connect_activate(move |_| submit_dir());
+
+    cmd_entry.connect_activate(move |_| submit());
 
     attach_escape_dismiss(&card, overlay, manager);
     name_entry.grab_focus();
+}
+
+pub(crate) fn show_set_group_startup_cmd_overlay<F: Fn(Option<String>) + 'static>(
+    overlay: &Overlay,
+    manager: &Rc<RefCell<SessionManager>>,
+    group_name: &str,
+    current_cmd: Option<&str>,
+    on_save: F,
+) {
+    let label = format!("Startup command for new tabs in '{group_name}' (empty to clear):");
+    show_entry_overlay_inner(
+        overlay,
+        manager,
+        &label,
+        current_cmd,
+        Some("e.g. claude, opencode, npm run dev"),
+        "Save",
+        true,
+        move |raw| {
+            let trimmed = raw.trim();
+            let normalized = if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
+            on_save(normalized);
+        },
+    );
 }
 
 pub(crate) fn show_set_group_dir_overlay<F: Fn(Option<String>) + 'static>(

@@ -2752,6 +2752,7 @@ impl SessionManager {
                 collapsed: g.collapsed,
                 working_dir: g.working_dir,
                 worktree_mode: g.worktree_mode,
+                startup_command: g.startup_command,
             }
         }).collect();
 

@@ -117,6 +117,11 @@ pub struct Config {
     /// Version of the embedded `seemux` AI agent skill last installed by the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_skills_version: Option<String>,
+    /// Optional external editor command for "Open in Editor" on groups/tabs
+    /// (e.g. `"code"`, `"cursor"`, `"zed"`, `"codium"`). When unset, installed
+    /// graphical editors are auto-detected from `$PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -153,6 +158,7 @@ impl Default for Config {
             socket_mode: SocketMode::default(),
             agent_skills_status: AgentSkillsStatus::default(),
             agent_skills_version: None,
+            editor: None,
         }
     }
 }
@@ -268,6 +274,8 @@ pub struct SavedGroup {
     pub working_dir: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub worktree_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_command: Option<String>,
 }
 
 /// Serializable node of the multi-session split screen layout.
@@ -402,6 +410,7 @@ mod tests {
             socket_mode: SocketMode::ChildrenOnly,
             agent_skills_status: AgentSkillsStatus::Installed,
             agent_skills_version: Some("1.0.0".to_string()),
+            editor: Some("code".to_string()),
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -425,6 +434,7 @@ mod tests {
         assert_eq!(parsed.socket_mode, SocketMode::ChildrenOnly);
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Installed);
         assert_eq!(parsed.agent_skills_version.as_deref(), Some("1.0.0"));
+        assert_eq!(parsed.editor.as_deref(), Some("code"));
     }
 
     #[test]
@@ -433,6 +443,7 @@ mod tests {
         let parsed: Config = toml::from_str(old_toml).unwrap();
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Unasked);
         assert_eq!(parsed.agent_skills_version, None);
+        assert_eq!(parsed.editor, None);
     }
 
     #[test]
@@ -519,6 +530,7 @@ mod tests {
                     collapsed: true,
                     working_dir: Some("/tmp/work".to_string()),
                     worktree_mode: false,
+                    startup_command: Some("claude".to_string()),
                 },
             ],
             active_session_index: Some(1),
@@ -545,6 +557,7 @@ mod tests {
         assert!(parsed.sessions[1].agent_args.is_empty());
         assert_eq!(parsed.active_session_index, Some(1));
         assert_eq!(parsed.groups[0].working_dir.as_deref(), Some("/tmp/work"));
+        assert_eq!(parsed.groups[0].startup_command.as_deref(), Some("claude"));
     }
 
     #[test]
@@ -555,9 +568,11 @@ mod tests {
             collapsed: false,
             working_dir: None,
             worktree_mode: false,
+            startup_command: None,
         };
         let json = serde_json::to_string(&group_none).unwrap();
         assert!(!json.contains("working_dir"));
+        assert!(!json.contains("startup_command"));
 
         let legacy_json = r#"{"id":"g1","name":"Legacy","collapsed":true}"#;
         let parsed: SavedGroup = serde_json::from_str(legacy_json).unwrap();
@@ -565,6 +580,7 @@ mod tests {
         assert_eq!(parsed.name, "Legacy");
         assert!(parsed.collapsed);
         assert_eq!(parsed.working_dir, None);
+        assert_eq!(parsed.startup_command, None);
     }
 
     #[test]

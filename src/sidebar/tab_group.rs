@@ -131,8 +131,10 @@ pub struct TabGroupWidget {
     status_dot: GtkBox,
     badge_label: Label,
     group_id: String,
-    working_dir: RefCell<Option<String>>,
-    worktree_mode: Cell<bool>,
+    working_dir: Rc<RefCell<Option<String>>>,
+    worktree_mode: Rc<Cell<bool>>,
+    startup_command: Rc<RefCell<Option<String>>>,
+    configured_editor: Rc<RefCell<Option<String>>>,
     context_menu: gio::Menu,
     #[allow(clippy::type_complexity)]
     on_toggle: Rc<RefCell<Option<Box<dyn Fn(bool)>>>>,
@@ -258,8 +260,10 @@ impl TabGroupWidget {
             status_dot,
             badge_label,
             group_id: id.to_string(),
-            working_dir: RefCell::new(None),
-            worktree_mode: Cell::new(false),
+            working_dir: Rc::new(RefCell::new(None)),
+            worktree_mode: Rc::new(Cell::new(false)),
+            startup_command: Rc::new(RefCell::new(None)),
+            configured_editor: Rc::new(RefCell::new(None)),
             context_menu: gio::Menu::new(),
             on_toggle,
         }
@@ -294,71 +298,61 @@ impl TabGroupWidget {
         self.refresh_dir_and_menu();
     }
 
+    pub fn set_startup_command(&self, command: Option<&str>) {
+        let normalized = command
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        *self.startup_command.borrow_mut() = normalized;
+        self.refresh_dir_and_menu();
+    }
+
     fn refresh_dir_and_menu(&self) {
         let dir = self.working_dir.borrow().clone();
         let wt_mode = self.worktree_mode.get();
+        let startup_cmd = self.startup_command.borrow().clone();
 
+        let mut tooltip_parts: Vec<String> = Vec::new();
         match dir {
             Some(path) => {
                 let display = crate::session::manager::display_path(&path);
                 if wt_mode {
                     self.dir_label.set_text(&format!("\u{2387} {display}"));
-                    self.header
-                        .set_tooltip_text(Some(&format!("{display} (Worktree Mode)")));
+                    tooltip_parts.push(format!("{display} (Worktree Mode)"));
                 } else {
                     self.dir_label.set_text(&display);
-                    self.header.set_tooltip_text(Some(&display));
+                    tooltip_parts.push(display);
                 }
                 self.dir_label.set_visible(true);
             }
             None => {
                 self.dir_label.set_text("");
                 self.dir_label.set_visible(false);
-                self.header.set_tooltip_text(None);
             }
+        }
+
+        if let Some(cmd) = startup_cmd {
+            tooltip_parts.push(format!("Startup command: {cmd}"));
+        }
+
+        if tooltip_parts.is_empty() {
+            self.header.set_tooltip_text(None);
+        } else {
+            self.header.set_tooltip_text(Some(&tooltip_parts.join("\n")));
         }
 
         self.rebuild_context_menu();
     }
 
     fn rebuild_context_menu(&self) {
-        self.context_menu.remove_all();
-
-        let group_id = &self.group_id;
-        let has_dir = self.working_dir.borrow().is_some();
-
-        if has_dir {
-            let wt_section = gio::Menu::new();
-            wt_section.append(
-                Some("New Worktree Tab"),
-                Some(&format!("win.group-new-worktree('{group_id}')")),
-            );
-            let toggle_label = if self.worktree_mode.get() {
-                "Disable Worktree Mode"
-            } else {
-                "Enable Worktree Mode"
-            };
-            wt_section.append(
-                Some(toggle_label),
-                Some(&format!("win.group-toggle-worktree-mode('{group_id}')")),
-            );
-            self.context_menu.append_section(None, &wt_section);
-        }
-
-        let manage_section = gio::Menu::new();
-        manage_section.append(
-            Some("Rename Group"),
-            Some(&format!("win.group-rename('{group_id}')")),
+        populate_group_context_menu(
+            &self.context_menu,
+            &self.group_id,
+            self.working_dir.borrow().is_some(),
+            self.worktree_mode.get(),
+            self.startup_command.borrow().is_some(),
+            self.configured_editor.borrow().as_deref(),
         );
-        manage_section.append(
-            Some("Set Directory"),
-            Some(&format!("win.group-set-dir('{group_id}')")),
-        );
-        manage_section.append(
-            Some("Delete Group"),
-            Some(&format!("win.group-delete('{group_id}')")),
-        );
-        self.context_menu.append_section(None, &manage_section);
     }
 
     pub fn is_collapsed(&self) -> bool {
@@ -513,24 +507,112 @@ impl TabGroupWidget {
         self.container.add_controller(drop_target);
     }
 
-    /// Add right-click context menu with group actions.
-    pub fn setup_context_menu(&self, _group_id: &str) {
+    /// Add right-click context menu with group actions (rebuilt dynamically on popup
+    /// so installed editors and current group settings are always up to date).
+    pub fn setup_context_menu(
+        &self,
+        _group_id: &str,
+        configured_editor: Rc<RefCell<Option<String>>>,
+    ) {
+        *self.configured_editor.borrow_mut() = configured_editor.borrow().clone();
         self.rebuild_context_menu();
 
         let popover = PopoverMenu::from_model(Some(&self.context_menu));
         popover.set_parent(&self.header);
         popover.set_has_arrow(false);
 
+        let menu = self.context_menu.clone();
+        let gid = self.group_id.clone();
+        let working_dir = self.working_dir.clone();
+        let worktree_mode = self.worktree_mode.clone();
+        let startup_command = self.startup_command.clone();
+        let cfg_editor = configured_editor;
+
         let gesture = GestureClick::new();
         gesture.set_button(3);
         gesture.connect_released(move |gesture, _n_press, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
+            populate_group_context_menu(
+                &menu,
+                &gid,
+                working_dir.borrow().is_some(),
+                worktree_mode.get(),
+                startup_command.borrow().is_some(),
+                cfg_editor.borrow().as_deref(),
+            );
             popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         });
 
         self.header.add_controller(gesture);
     }
+}
+
+fn populate_group_context_menu(
+    menu: &gio::Menu,
+    group_id: &str,
+    has_dir: bool,
+    worktree_mode: bool,
+    has_startup_command: bool,
+    configured_editor: Option<&str>,
+) {
+    menu.remove_all();
+
+    if has_startup_command || has_dir {
+        let tab_section = gio::Menu::new();
+        if has_startup_command {
+            tab_section.append(
+                Some("New Plain Shell"),
+                Some(&format!("win.group-new-plain-tab('{group_id}')")),
+            );
+        }
+        if has_dir {
+            tab_section.append(
+                Some("New Worktree Tab"),
+                Some(&format!("win.group-new-worktree('{group_id}')")),
+            );
+            let toggle_label = if worktree_mode {
+                "Disable Worktree Mode"
+            } else {
+                "Enable Worktree Mode"
+            };
+            tab_section.append(
+                Some(toggle_label),
+                Some(&format!("win.group-toggle-worktree-mode('{group_id}')")),
+            );
+        }
+        menu.append_section(None, &tab_section);
+    }
+
+    if has_dir {
+        let editors = crate::editor::resolve_editors(configured_editor);
+        crate::editor::append_open_section(
+            menu,
+            "win.group-open-folder",
+            "win.group-open-editor",
+            group_id,
+            &editors,
+        );
+    }
+
+    let manage_section = gio::Menu::new();
+    manage_section.append(
+        Some("Rename Group"),
+        Some(&format!("win.group-rename('{group_id}')")),
+    );
+    manage_section.append(
+        Some("Set Directory"),
+        Some(&format!("win.group-set-dir('{group_id}')")),
+    );
+    manage_section.append(
+        Some("Set Startup Command"),
+        Some(&format!("win.group-set-startup-cmd('{group_id}')")),
+    );
+    manage_section.append(
+        Some("Delete Group"),
+        Some(&format!("win.group-delete('{group_id}')")),
+    );
+    menu.append_section(None, &manage_section);
 }
 
 #[cfg(test)]

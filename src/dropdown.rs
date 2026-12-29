@@ -65,6 +65,7 @@ impl DropdownWindow {
         // Build full UI
         let scheme = crate::theme::get_scheme(&cfg.color_scheme);
         let sidebar = Rc::new(Sidebar::new(scheme));
+        sidebar.set_configured_editor(cfg.editor.clone());
 
         let stack = Stack::new();
         stack.set_hexpand(true);

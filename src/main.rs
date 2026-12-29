@@ -3,6 +3,7 @@ mod app_state;
 mod cli;
 mod config;
 mod dropdown;
+mod editor;
 mod git;
 mod global_shortcuts;
 mod layer_shell;

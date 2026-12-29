@@ -566,36 +566,52 @@ impl TabRow {
         self.close_btn.add_controller(gesture);
     }
 
-    /// Set up right-click context menu with Rename Tab, Open in Split, Close, Close Others.
-    pub fn setup_context_menu(&self, session_id: &str) {
+    /// Set up right-click context menu with Rename Tab, Open in Split, Open Folder/Editor, Close, Close Others.
+    pub fn setup_context_menu(
+        &self,
+        session_id: &str,
+        configured_editor: Rc<RefCell<Option<String>>>,
+    ) {
         let menu = gio::Menu::new();
-        menu.append(Some("Rename Tab"), Some(&format!("win.tab-rename('{session_id}')")));
-
-        let split_section = gio::Menu::new();
-        split_section.append(
-            Some("Open in Split (Right)"),
-            Some(&format!("win.tab-split-h('{session_id}')")),
-        );
-        split_section.append(
-            Some("Open in Split (Down)"),
-            Some(&format!("win.tab-split-v('{session_id}')")),
-        );
-        menu.append_section(None, &split_section);
-
-        let close_section = gio::Menu::new();
-        close_section.append(Some("Close"), Some(&format!("win.tab-close('{session_id}')")));
-        close_section.append(Some("Close Others"), Some(&format!("win.tab-close-others('{session_id}')")));
-        menu.append_section(None, &close_section);
-
         let popover = PopoverMenu::from_model(Some(&menu));
         popover.set_parent(&self.container);
         popover.set_has_arrow(false);
 
+        let sid = session_id.to_string();
         let gesture = GestureClick::new();
         gesture.set_button(3);
 
         gesture.connect_released(move |gesture, _n_press, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
+
+            menu.remove_all();
+            menu.append(Some("Rename Tab"), Some(&format!("win.tab-rename('{sid}')")));
+
+            let split_section = gio::Menu::new();
+            split_section.append(
+                Some("Open in Split (Right)"),
+                Some(&format!("win.tab-split-h('{sid}')")),
+            );
+            split_section.append(
+                Some("Open in Split (Down)"),
+                Some(&format!("win.tab-split-v('{sid}')")),
+            );
+            menu.append_section(None, &split_section);
+
+            let editors = crate::editor::resolve_editors(configured_editor.borrow().as_deref());
+            crate::editor::append_open_section(
+                &menu,
+                "win.tab-open-folder",
+                "win.tab-open-editor",
+                &sid,
+                &editors,
+            );
+
+            let close_section = gio::Menu::new();
+            close_section.append(Some("Close"), Some(&format!("win.tab-close('{sid}')")));
+            close_section.append(Some("Close Others"), Some(&format!("win.tab-close-others('{sid}')")));
+            menu.append_section(None, &close_section);
+
             popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
             popover.popup();
         });

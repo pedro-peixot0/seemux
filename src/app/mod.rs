@@ -46,6 +46,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         crate::tray::TrayHandle::disabled()
     };
     let sidebar = Rc::new(Sidebar::new(scheme));
+    sidebar.set_configured_editor(config.borrow().editor.clone());
 
     let stack = Stack::new();
     stack.set_hexpand(true);
@@ -785,6 +786,10 @@ fn restore_sessions(
             sidebar.set_group_worktree_mode(&group.id, true);
         }
 
+        if let Some(ref cmd) = group.startup_command {
+            sidebar.set_group_startup_command(&group.id, Some(cmd));
+        }
+
         if group.collapsed {
             sidebar.collapse_group(&group.id);
         }
@@ -882,6 +887,9 @@ fn make_new_tab_action(
 
         let id = mgr.borrow_mut().create_session_in_group(None, cwd.as_deref(), &group_id);
         wire_tab_lifecycle(&sidebar, &mgr, &notif, &id);
+        if let Some(cmd) = sidebar.group_startup_command(&group_id) {
+            schedule_startup_command(&mgr, &id, cmd);
+        }
     })
 }
 
@@ -907,7 +915,7 @@ fn make_create_group_action(
         dialogs::show_new_group_overlay(
             &overlay,
             &mgr_for_overlay,
-            move |name, working_dir, worktree_mode| {
+            move |name, working_dir, worktree_mode, startup_cmd| {
                 let group_id = create_group_programmatic(
                     &name,
                     working_dir.as_deref(),
@@ -916,6 +924,10 @@ fn make_create_group_action(
                     &mgr,
                     &notif,
                 );
+
+                if let Some(ref cmd) = startup_cmd {
+                    sid.set_group_startup_command(&group_id, Some(cmd));
+                }
 
                 if worktree_mode {
                     sid.set_group_worktree_mode(&group_id, true);
@@ -929,6 +941,9 @@ fn make_create_group_action(
                         &group_id,
                     );
                     wire_tab_lifecycle(&sid, &mgr, &notif, &first_id);
+                    if let Some(cmd) = startup_cmd {
+                        schedule_startup_command(&mgr, &first_id, cmd);
+                    }
                 }
             },
         );
@@ -969,6 +984,25 @@ pub(crate) fn request_close_session(
     dialogs::show_close_worktree_overlay(&overlay, manager, wt_info, move || {
         mgr.borrow_mut().destroy_session(&sid);
     });
+}
+
+/// Open a fresh tab in `group_id` without executing the group's startup command.
+pub(crate) fn open_new_plain_tab_in_group(
+    group_id: &str,
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+    notification_store: &Rc<RefCell<NotificationStore>>,
+) {
+    if group_id != crate::session::DEFAULT_GROUP {
+        sidebar.expand_group(group_id);
+    }
+    let group_dir = sidebar.group_working_dir(group_id);
+    let resolved_dir = dialogs::resolve_existing_dir(group_dir.as_deref());
+    let id = manager
+        .borrow_mut()
+        .create_session_in_group(None, resolved_dir.as_deref(), group_id);
+    wire_tab_lifecycle(sidebar, manager, notification_store, &id);
+    refocus_terminal(manager);
 }
 
 /// Open the quick "New Worktree Tab" overlay for `group_id` (falling back to the active
@@ -1023,6 +1057,9 @@ pub(crate) fn open_new_worktree_tab(
         }
         let id = mgr.borrow_mut().create_worktree_session(&gid, created);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
+        if let Some(cmd) = sid.group_startup_command(&gid) {
+            schedule_startup_command(&mgr, &id, cmd);
+        }
     });
 }
 
@@ -1070,6 +1107,31 @@ fn register_group(
         let resolved_dir = dialogs::resolve_existing_dir(group_dir.as_deref());
         let id = mgr.borrow_mut().create_session_in_group(None, resolved_dir.as_deref(), &gid);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
+        if let Some(cmd) = sid.group_startup_command(&gid) {
+            schedule_startup_command(&mgr, &id, cmd);
+        }
+    });
+}
+
+/// Feed a group's configured startup command into a newly spawned interactive shell
+/// after a brief delay so shell initialization completes and exiting the command
+/// leaves the shell open.
+fn schedule_startup_command(
+    manager: &Rc<RefCell<SessionManager>>,
+    session_id: &str,
+    command: String,
+) {
+    let trimmed = command.trim().to_string();
+    if trimmed.is_empty() {
+        return;
+    }
+
+    let mgr = manager.clone();
+    let sid = session_id.to_string();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+        if let Some(term) = mgr.borrow().session_terminal(&sid) {
+            term.feed_child(format!("{trimmed}\n").as_bytes());
+        }
     });
 }
 

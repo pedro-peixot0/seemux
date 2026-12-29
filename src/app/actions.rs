@@ -255,6 +255,176 @@ pub(crate) fn register_tab_actions(
         persistence_wt_mode.mark_dirty();
     });
     window.add_action(&action);
+
+    // group-set-startup-cmd
+    let sidebar_cmd = sidebar.clone();
+    let mgr_cmd = manager.clone();
+    let persistence_cmd = persistence.clone();
+    let action = gio::SimpleAction::new(
+        "group-set-startup-cmd",
+        Some(&String::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+        let Some(overlay) = sidebar_cmd
+            .container
+            .ancestor(Overlay::static_type())
+            .and_downcast::<Overlay>()
+        else {
+            return;
+        };
+
+        let group_name = sidebar_cmd
+            .find_group_name(&group_id)
+            .unwrap_or_else(|| "Group".to_string());
+        let current_cmd = sidebar_cmd.group_startup_command(&group_id);
+        let sidebar = sidebar_cmd.clone();
+        let gid = group_id.clone();
+        let p = persistence_cmd.clone();
+
+        super::dialogs::show_set_group_startup_cmd_overlay(
+            &overlay,
+            &mgr_cmd,
+            &group_name,
+            current_cmd.as_deref(),
+            move |new_cmd| {
+                sidebar.set_group_startup_command(&gid, new_cmd.as_deref());
+                p.mark_dirty();
+            },
+        );
+    });
+    window.add_action(&action);
+
+    // group-new-plain-tab (escape hatch: open tab in group without running startup_command)
+    let sidebar_plain = sidebar.clone();
+    let mgr_plain = manager.clone();
+    let notif_plain = notification_store.clone();
+    let action = gio::SimpleAction::new(
+        "group-new-plain-tab",
+        Some(&String::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+        super::open_new_plain_tab_in_group(&group_id, &mgr_plain, &sidebar_plain, &notif_plain);
+    });
+    window.add_action(&action);
+
+    // group-open-folder
+    let sidebar_open_dir = sidebar.clone();
+    let mgr_open_dir = manager.clone();
+    let action = gio::SimpleAction::new(
+        "group-open-folder",
+        Some(&String::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some(group_id) = param.and_then(|v| v.get::<String>()) else { return };
+        let Some(dir) = sidebar_open_dir.group_working_dir(&group_id) else { return };
+        if let Err(err) = crate::editor::open_folder(std::path::Path::new(&dir)) {
+            show_open_error(&sidebar_open_dir, &mgr_open_dir, "Open Folder", &err);
+        }
+    });
+    window.add_action(&action);
+
+    // group-open-editor: tuple (group_id, editor_command)
+    let sidebar_open_ed = sidebar.clone();
+    let mgr_open_ed = manager.clone();
+    let action = gio::SimpleAction::new(
+        "group-open-editor",
+        Some(&<(String, String)>::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some((group_id, editor_cmd)) = param.and_then(|v| v.get::<(String, String)>()) else {
+            return;
+        };
+        let Some(dir) = sidebar_open_ed.group_working_dir(&group_id) else { return };
+        if let Err(err) = crate::editor::launch_editor(&editor_cmd, std::path::Path::new(&dir)) {
+            show_open_error(&sidebar_open_ed, &mgr_open_ed, "Open in Editor", &err);
+        }
+    });
+    window.add_action(&action);
+
+    // tab-open-folder
+    let sidebar_tab_dir = sidebar.clone();
+    let mgr_tab_dir = manager.clone();
+    let action = gio::SimpleAction::new(
+        "tab-open-folder",
+        Some(&String::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some(session_id) = param.and_then(|v| v.get::<String>()) else { return };
+        let Some(dir) = resolve_tab_directory(&session_id, &mgr_tab_dir, &sidebar_tab_dir) else {
+            show_open_error(
+                &sidebar_tab_dir,
+                &mgr_tab_dir,
+                "Open Folder",
+                "Could not determine a working directory for this tab.",
+            );
+            return;
+        };
+        if let Err(err) = crate::editor::open_folder(std::path::Path::new(&dir)) {
+            show_open_error(&sidebar_tab_dir, &mgr_tab_dir, "Open Folder", &err);
+        }
+    });
+    window.add_action(&action);
+
+    // tab-open-editor: tuple (session_id, editor_command)
+    let sidebar_tab_ed = sidebar.clone();
+    let mgr_tab_ed = manager.clone();
+    let action = gio::SimpleAction::new(
+        "tab-open-editor",
+        Some(&<(String, String)>::static_variant_type()),
+    );
+    action.connect_activate(move |_, param| {
+        let Some((session_id, editor_cmd)) = param.and_then(|v| v.get::<(String, String)>()) else {
+            return;
+        };
+        let Some(dir) = resolve_tab_directory(&session_id, &mgr_tab_ed, &sidebar_tab_ed) else {
+            show_open_error(
+                &sidebar_tab_ed,
+                &mgr_tab_ed,
+                "Open in Editor",
+                "Could not determine a working directory for this tab.",
+            );
+            return;
+        };
+        if let Err(err) = crate::editor::launch_editor(&editor_cmd, std::path::Path::new(&dir)) {
+            show_open_error(&sidebar_tab_ed, &mgr_tab_ed, "Open in Editor", &err);
+        }
+    });
+    window.add_action(&action);
+}
+
+fn resolve_tab_directory(
+    session_id: &str,
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+) -> Option<String> {
+    let mgr = manager.borrow();
+    mgr.session_terminal(session_id)
+        .and_then(|term| term.live_cwd())
+        .or_else(|| mgr.session_cwd(session_id))
+        .or_else(|| mgr.session_worktree(session_id).map(|wt| wt.path))
+        .or_else(|| {
+            mgr.session_group_id(session_id)
+                .and_then(|gid| sidebar.group_working_dir(gid))
+        })
+        .filter(|d| std::path::Path::new(d).is_dir())
+}
+
+fn show_open_error(
+    sidebar: &Rc<Sidebar>,
+    manager: &Rc<RefCell<SessionManager>>,
+    title: &str,
+    message: &str,
+) {
+    eprintln!("seemux: {title}: {message}");
+    if let Some(overlay) = sidebar
+        .container
+        .ancestor(Overlay::static_type())
+        .and_downcast::<Overlay>()
+    {
+        super::dialogs::show_info_overlay(&overlay, manager, title, message);
+    }
 }
 
 pub(crate) fn register_terminal_actions(

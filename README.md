@@ -340,6 +340,7 @@ socket_mode = "user"               # Unix socket policy: "user", "children-only"
 claude_aliases = ["claude"]        # Binary aliases recognized as Claude Code
 auto_trust_resumed_claude_dirs = true # Ensure resumed Claude dirs have hasTrustDialogAccepted in ~/.claude.json
 agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams
+# editor = "code"                  # Optional editor for "Open in Editor" (auto-detected from $PATH when unset)
 # worktree_base_dir = "~/.local/share/seemux/worktrees"
 
 # Optional per-provider launch command overrides for session resume (empty by default)
