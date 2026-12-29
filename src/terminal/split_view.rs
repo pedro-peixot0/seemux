@@ -272,6 +272,16 @@ impl SplitView {
     /// Returns (new_pane_id, new_terminal) for the caller to wire signals.
     /// Caller must call `rebuild_in_stack` after.
     pub fn split(&self, orientation: Orientation, config: &Config) -> (String, Rc<VteTerminal>) {
+        self.split_with_focus(orientation, config, true)
+    }
+
+    /// Split the focused pane, optionally keeping focus on the previously focused pane.
+    pub fn split_with_focus(
+        &self,
+        orientation: Orientation,
+        config: &Config,
+        focus_new: bool,
+    ) -> (String, Rc<VteTerminal>) {
         let new_pane_id = uuid::Uuid::new_v4().to_string();
         let focused_id = self.focused_pane_id.borrow().clone();
 
@@ -280,7 +290,9 @@ impl SplitView {
 
         self.tree.borrow_mut().split(&focused_id, orientation, &new_pane_id);
 
-        *self.focused_pane_id.borrow_mut() = new_pane_id.clone();
+        if focus_new {
+            *self.focused_pane_id.borrow_mut() = new_pane_id.clone();
+        }
         (new_pane_id, terminal)
     }
 
@@ -362,6 +374,20 @@ impl SplitView {
         if let Some(terminal) = self.panes.borrow().get(pane_id)
             && terminal.needs_spawn() {
                 terminal.spawn_shell(cwd, env_vars);
+            }
+    }
+
+    /// Spawn a custom command in a specific pane by ID.
+    pub fn spawn_pane_command(
+        &self,
+        pane_id: &str,
+        argv: &[&str],
+        cwd: Option<&str>,
+        env_vars: &[(&str, &str)],
+    ) {
+        if let Some(terminal) = self.panes.borrow().get(pane_id)
+            && terminal.needs_spawn() {
+                terminal.spawn_command(argv, cwd, env_vars);
             }
     }
 

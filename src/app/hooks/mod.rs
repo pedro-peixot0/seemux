@@ -35,7 +35,7 @@ pub(crate) fn setup_hook_polling(
     // Cleared when a new turn begins (prompt-submit, pre-tool-use, session-start) or session ends.
     let mut stopped_sessions: HashSet<String> = HashSet::new();
 
-    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+    glib::timeout_add_local(std::time::Duration::from_millis(25), move || {
         let Some(ref rx) = hook_rx else { return glib::ControlFlow::Continue };
 
         while let Ok(message) = rx.try_recv() {
@@ -174,6 +174,7 @@ pub(crate) fn setup_hook_polling(
                         &manager_for_cmds,
                         &sidebar_for_cmds,
                         &notif_for_cmds,
+                        &window,
                     );
 
                     let _ = request.response_tx.send(response);

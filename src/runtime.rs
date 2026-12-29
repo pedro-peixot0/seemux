@@ -77,13 +77,19 @@ pub fn window_title() -> String {
     format_window_title(instance_name().as_deref())
 }
 
-/// Return the seemux runtime directory: `$XDG_RUNTIME_DIR/<dir_name()>`.
-pub fn runtime_dir() -> PathBuf {
-    let dir = dir_name();
+/// Return the seemux runtime directory for an optional raw instance name.
+pub fn runtime_dir_for(instance: Option<&str>) -> PathBuf {
+    let sanitized = instance.and_then(sanitize_instance);
+    let dir = format_dir_name(sanitized.as_deref());
     match std::env::var("XDG_RUNTIME_DIR") {
         Ok(base) if !base.is_empty() => PathBuf::from(base).join(&dir),
         _ => PathBuf::from(format!("/tmp/{dir}-{}", unsafe { libc::getuid() })),
     }
+}
+
+/// Return the seemux runtime directory: `$XDG_RUNTIME_DIR/<dir_name()>`.
+pub fn runtime_dir() -> PathBuf {
+    runtime_dir_for(instance_name().as_deref())
 }
 
 /// Deploy the tmux shim binary to `$XDG_RUNTIME_DIR/seemux/bin/tmux`.

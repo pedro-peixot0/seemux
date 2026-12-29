@@ -7,6 +7,7 @@ use gtk4::{
     Overlay, gdk::Key, glib,
 };
 
+use crate::app::search_bar::TerminalSearchBar;
 use crate::app_state::AppState;
 use crate::notifications::NotificationStore;
 use crate::session::manager::SessionManager;
@@ -56,13 +57,18 @@ fn accumulate_scroll_zoom(accumulator: &mut f64, dy: f64) -> i32 {
     }
 }
 
-#[allow(clippy::type_complexity)]
+fn is_find_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && shift && !alt && matches!(key, Key::F | Key::f)
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn setup_keyboard_shortcuts(
     window: &ApplicationWindow,
     state: &Rc<AppState>,
     manager: &Rc<RefCell<SessionManager>>,
     sidebar: &Rc<Sidebar>,
     notification_store: &Rc<RefCell<NotificationStore>>,
+    search_bar: &Rc<TerminalSearchBar>,
     on_new_tab: Rc<dyn Fn()>,
     extra_handler: Option<Rc<dyn Fn(Key, bool, bool) -> Option<glib::Propagation>>>,
 ) {
@@ -74,6 +80,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let notif_for_keys = notification_store.clone();
     let sidebar_for_keys = sidebar.clone();
     let window_for_keys = window.clone();
+    let search_bar_for_keys = search_bar.clone();
 
     key_controller.connect_key_pressed(move |_, key, keycode, modifiers| {
         // Wrap the entire handler in catch_unwind to prevent aborting the process
@@ -96,12 +103,14 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         let is_rename_tab = (!ctrl && !shift && !alt && key == Key::F2)
             || (ctrl && shift && !alt && key == Key::R);
+        let is_find = is_find_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
         let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || zoom_action.is_some()
             || is_rename_tab
+            || is_find
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -142,6 +151,11 @@ pub(crate) fn setup_keyboard_shortcuts(
                     Some(&id.to_variant()),
                 );
             }
+            return glib::Propagation::Stop;
+        }
+
+        if is_find {
+            search_bar_for_keys.open();
             return glib::Propagation::Stop;
         }
 
@@ -463,5 +477,15 @@ mod tests {
         // Non-finite values are ignored
         assert_eq!(accumulate_scroll_zoom(&mut acc, f64::NAN), 0);
         assert_eq!(accumulate_scroll_zoom(&mut acc, 0.0), 0);
+    }
+
+    #[test]
+    fn find_shortcut_matches_ctrl_shift_f_only() {
+        assert!(is_find_shortcut(Key::F, true, true, false));
+        assert!(is_find_shortcut(Key::f, true, true, false));
+        // Must NOT intercept Ctrl+F (used by shells, vim, tmux, agents)
+        assert!(!is_find_shortcut(Key::f, true, false, false));
+        assert!(!is_find_shortcut(Key::F, true, false, false));
+        assert!(!is_find_shortcut(Key::F, true, true, true));
     }
 }

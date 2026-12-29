@@ -37,7 +37,8 @@ impl AppState {
     pub fn new(quake: bool) -> Self {
         let config = Rc::new(RefCell::new(Config::load()));
 
-        let hook_server = HookServer::new();
+        let socket_mode = config.borrow().socket_mode;
+        let hook_server = HookServer::new(socket_mode);
         let socket_path = hook_server.socket_path().clone();
         let hook_rx = hook_server.start();
 

@@ -717,6 +717,16 @@ impl SessionManager {
         split_view: SplitView,
         active_hint: Option<&str>,
     ) -> String {
+        self.register_session_opts(session, split_view, active_hint, true)
+    }
+
+    fn register_session_opts(
+        &mut self,
+        session: Session,
+        split_view: SplitView,
+        active_hint: Option<&str>,
+        focus: bool,
+    ) -> String {
         let id = session.id.clone();
         let widget = split_view.build_widget();
 
@@ -724,8 +734,12 @@ impl SessionManager {
         self.sidebar.add_tab(&session, active_hint);
         self.split_views.insert(id.clone(), split_view);
         self.sessions.push(session);
-        self.switch_to(&id);
-        self.notify_state_changed();
+
+        if focus || self.active_id.is_none() {
+            self.switch_to(&id);
+        } else {
+            self.notify_state_changed();
+        }
 
         id
     }
@@ -735,7 +749,17 @@ impl SessionManager {
     }
 
     pub fn create_session_in_group(&mut self, title: Option<&str>, cwd: Option<&str>, group_id: &str) -> String {
-        self.create_session_inner(title, cwd, group_id, SpawnAction::Shell)
+        self.create_session_inner(title, cwd, group_id, SpawnAction::Shell, true)
+    }
+
+    pub fn create_session_in_group_opts(
+        &mut self,
+        title: Option<&str>,
+        cwd: Option<&str>,
+        group_id: &str,
+        focus: bool,
+    ) -> String {
+        self.create_session_inner(title, cwd, group_id, SpawnAction::Shell, focus)
     }
 
     pub fn create_session_with_command(&mut self, title: &str, cwd: Option<&str>, argv: &[&str]) -> String {
@@ -743,13 +767,24 @@ impl SessionManager {
             .unwrap_or(crate::session::DEFAULT_GROUP)
             .to_string();
 
-        self.create_session_inner(Some(title), cwd, &group_id, SpawnAction::Command(argv))
+        self.create_session_inner(Some(title), cwd, &group_id, SpawnAction::Command(argv), true)
     }
 
     pub fn create_session_with_command_in_group(
         &mut self, title: &str, cwd: Option<&str>, group_id: &str, argv: &[&str],
     ) -> String {
-        self.create_session_inner(Some(title), cwd, group_id, SpawnAction::Command(argv))
+        self.create_session_inner(Some(title), cwd, group_id, SpawnAction::Command(argv), true)
+    }
+
+    pub fn create_session_with_command_in_group_opts(
+        &mut self,
+        title: &str,
+        cwd: Option<&str>,
+        group_id: &str,
+        argv: &[&str],
+        focus: bool,
+    ) -> String {
+        self.create_session_inner(Some(title), cwd, group_id, SpawnAction::Command(argv), focus)
     }
 
     /// Create a new shell session backed by a managed Git worktree.
@@ -790,6 +825,7 @@ impl SessionManager {
         cwd: Option<&str>,
         group_id: &str,
         spawn: SpawnAction<'_>,
+        focus: bool,
     ) -> String {
         let default_title = cwd
             .map(|c| folder_name(c).to_string())
@@ -823,7 +859,7 @@ impl SessionManager {
         let active_hint = self.active_id.as_deref().map(|s| s.to_string());
         let split_view = SplitView::new(terminal, pane_id);
 
-        self.register_session(session, split_view, active_hint.as_deref())
+        self.register_session_opts(session, split_view, active_hint.as_deref(), focus)
     }
 
     /// Create a new browser session running Carbonyl with the given URL.
@@ -1763,6 +1799,282 @@ impl SessionManager {
             self.sync_viewport(true);
             self.notify_state_changed();
         }
+    }
+
+    /// Close the multi-session split slot displaying `session_id` without destroying the session.
+    /// Returns `true` if a split slot was closed.
+    pub fn close_split_slot_for_session(&mut self, session_id: &str) -> bool {
+        let Some(slot_id) = self.split_layout.find_slot_for_session(session_id).map(String::from) else {
+            return false;
+        };
+        if self.split_layout.close_slot(&slot_id).is_some() {
+            self.sync_viewport(true);
+            self.notify_state_changed();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolve a session reference (`"active"`, exact UUID, or unique prefix >= 4 chars).
+    pub fn resolve_session_id(&self, query: &str) -> Result<String, String> {
+        let trimmed = query.trim();
+        if trimmed.eq_ignore_ascii_case("active") {
+            return self
+                .active_id
+                .clone()
+                .ok_or_else(|| "no active session".to_string());
+        }
+
+        let ids: Vec<&str> = self.sessions.iter().map(|s| s.id.as_str()).collect();
+        resolve_id_from_candidates(trimmed, &ids)
+    }
+
+    /// Return `(resolved_pane_id, terminal)` for `session_id` and an optional `pane_id`
+    /// (supports exact pane UUID or unique prefix; defaults to the session's focused pane).
+    pub fn session_terminal_for_pane(
+        &self,
+        session_id: &str,
+        pane_id: Option<&str>,
+    ) -> Result<(String, Rc<VteTerminal>), String> {
+        let sv = self
+            .split_views
+            .get(session_id)
+            .ok_or_else(|| format!("session not found: {session_id}"))?;
+
+        match pane_id.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(query) => {
+                let candidates = sv.pane_ids();
+                let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
+                let resolved = resolve_id_from_candidates(query, &refs)?;
+                let vt = sv
+                    .terminal_for_pane(&resolved)
+                    .ok_or_else(|| format!("pane not found: {resolved}"))?;
+                Ok((resolved, vt))
+            }
+            None => {
+                let focused = sv.focused_pane_id();
+                let vt = sv
+                    .focused_terminal()
+                    .ok_or_else(|| format!("no focused pane in session: {session_id}"))?;
+                Ok((focused, vt))
+            }
+        }
+    }
+
+    /// Build a rich JSON snapshot of a single session for IPC commands (`identify`, `list-sessions`, `tree`).
+    pub fn session_snapshot(&self, session_id: &str) -> Option<serde_json::Value> {
+        let session = self.find_session(session_id)?;
+        let title = self
+            .session_display_title(session_id)
+            .unwrap_or_else(|| session.title.clone());
+        let group_name = if session.group_id == crate::session::DEFAULT_GROUP {
+            "Default".to_string()
+        } else {
+            self.sidebar
+                .find_group_name(&session.group_id)
+                .unwrap_or_else(|| session.group_id.clone())
+        };
+        let live_cwd = self
+            .session_terminal(session_id)
+            .filter(|vt| !vt.needs_spawn())
+            .and_then(|vt| vt.live_cwd())
+            .or_else(|| self.session_cwd(session_id));
+        let branch = self.sidebar.tab_branch(session_id);
+        let pr = self.sidebar.tab_pr(session_id).map(|(number, url)| {
+            serde_json::json!({ "number": number, "url": url })
+        });
+        let unread_count = self.notification_store.borrow().unread_count(session_id);
+        let latest_notification = self
+            .notification_store
+            .borrow()
+            .latest_notification(session_id)
+            .map(|n| n.body.clone());
+        let (focused_pane_id, pane_ids) = self
+            .split_views
+            .get(session_id)
+            .map(|sv| (Some(sv.focused_pane_id()), sv.pane_ids()))
+            .unwrap_or((None, Vec::new()));
+        let is_active = self.active_id.as_deref() == Some(session_id);
+        let in_multi_split =
+            self.split_layout.is_split() && self.split_layout.contains_session(session_id);
+        let session_type = match session.session_type {
+            crate::session::SessionType::Shell => "Shell",
+            crate::session::SessionType::Browser => "Browser",
+        };
+
+        Some(serde_json::json!({
+            "session_id": session.id,
+            "title": title,
+            "auto_title": session.title,
+            "custom_title": session.custom_title,
+            "group_id": session.group_id,
+            "group_name": group_name,
+            "cwd": live_cwd,
+            "branch": branch,
+            "pr": pr,
+            "status": format!("{:?}", session.status),
+            "status_label": session.status.label(),
+            "session_type": session_type,
+            "agent_provider": session.agent_provider,
+            "unread_count": unread_count,
+            "latest_notification": latest_notification,
+            "focused_pane_id": focused_pane_id,
+            "pane_ids": pane_ids,
+            "pane_count": pane_ids.len(),
+            "is_active": is_active,
+            "in_multi_split": in_multi_split,
+        }))
+    }
+
+    /// Build the full workspace tree snapshot (groups -> sessions -> panes + multi-session split state).
+    pub fn tree_snapshot(&self) -> serde_json::Value {
+        let mut groups_json = Vec::new();
+
+        // Default group first
+        let default_sessions: Vec<serde_json::Value> = self
+            .sidebar
+            .ordered_session_ids_in_group(crate::session::DEFAULT_GROUP)
+            .iter()
+            .filter_map(|id| self.session_snapshot(id))
+            .collect();
+        groups_json.push(serde_json::json!({
+            "group_id": crate::session::DEFAULT_GROUP,
+            "name": "Default",
+            "collapsed": false,
+            "working_dir": serde_json::Value::Null,
+            "worktree_mode": false,
+            "sessions": default_sessions,
+        }));
+
+        // Named groups in visual order
+        for g in self.sidebar.group_ids() {
+            let sessions: Vec<serde_json::Value> = self
+                .sidebar
+                .ordered_session_ids_in_group(&g.id)
+                .iter()
+                .filter_map(|id| self.session_snapshot(id))
+                .collect();
+            groups_json.push(serde_json::json!({
+                "group_id": g.id,
+                "name": g.name,
+                "collapsed": g.collapsed,
+                "working_dir": g.working_dir,
+                "worktree_mode": g.worktree_mode,
+                "sessions": sessions,
+            }));
+        }
+
+        let visible_ids = if self.split_layout.is_split() {
+            self.split_layout.visible_session_ids()
+        } else {
+            self.active_id.iter().cloned().collect()
+        };
+
+        serde_json::json!({
+            "instance": crate::runtime::instance_name(),
+            "socket_path": self.socket_path.to_string_lossy(),
+            "active_session_id": self.active_id,
+            "multi_split": {
+                "active": self.split_layout.is_split(),
+                "focused_session_id": self.split_layout.focused_session_id(),
+                "visible_session_ids": visible_ids,
+            },
+            "groups": groups_json,
+        })
+    }
+
+    /// Split the focused pane of an arbitrary `session_id` programmatically.
+    /// Returns the newly created `pane_id`.
+    pub fn split_pane_in_session(
+        self_ref: &Rc<RefCell<Self>>,
+        session_id: &str,
+        orientation: gtk4::Orientation,
+        cwd_override: Option<&str>,
+        argv: Option<&[&str]>,
+        focus: bool,
+    ) -> Result<String, String> {
+        let (new_pane_id, new_vt, is_active_or_visible) = {
+            let mgr = self_ref.borrow();
+            let sv = mgr
+                .split_views
+                .get(session_id)
+                .ok_or_else(|| format!("session not found: {session_id}"))?;
+
+            let cwd = cwd_override
+                .map(str::to_string)
+                .or_else(|| sv.focused_terminal().and_then(|t| t.live_cwd()))
+                .or_else(|| mgr.session_cwd(session_id));
+
+            let config = mgr.config.borrow();
+            let (new_pane_id, new_vt) = sv.split_with_focus(orientation, &config, focus);
+            drop(config);
+
+            if let Some(ref cwd_str) = cwd {
+                mgr.session_cwds
+                    .borrow_mut()
+                    .insert(new_pane_id.clone(), cwd_str.clone());
+            }
+
+            let env_vars = mgr.build_env_vars(session_id);
+            let env_refs: Vec<(&str, &str)> =
+                env_vars.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+            match argv {
+                Some(cmd) if !cmd.is_empty() => {
+                    sv.spawn_pane_command(&new_pane_id, cmd, cwd.as_deref(), &env_refs);
+                }
+                _ => {
+                    sv.spawn_pane(&new_pane_id, cwd.as_deref(), &env_refs);
+                }
+            }
+
+            mgr.wire_vte_signals(&new_vt, session_id, &new_pane_id);
+
+            let visible = mgr.active_id.as_deref() == Some(session_id)
+                || (mgr.split_layout.is_split() && mgr.split_layout.contains_session(session_id));
+
+            (new_pane_id, new_vt, visible)
+        };
+
+        // Rebuild widget tree without stealing window/tab focus if `!focus`
+        {
+            let mut mgr = self_ref.borrow_mut();
+            if mgr.split_layout.is_split() && mgr.split_layout.contains_session(session_id) {
+                mgr.sync_viewport(focus);
+            } else if let Some(sv) = mgr.split_views.get(session_id) {
+                if is_active_or_visible {
+                    sv.rebuild_in_stack(&mgr.stack, session_id);
+                } else {
+                    // Rebuild inactive stack page without switching visible child
+                    let current_visible = mgr.stack.visible_child_name();
+                    if let Some(old) = mgr.stack.child_by_name(session_id) {
+                        SplitView::clear_paned_children(&old);
+                        mgr.stack.remove(&old);
+                    }
+                    let new_widget = sv.build_widget();
+                    mgr.stack.add_named(&new_widget, Some(session_id));
+                    if let Some(vis) = current_visible {
+                        mgr.stack.set_visible_child_name(&vis);
+                    }
+                }
+            }
+        }
+
+        if focus {
+            let vt = new_vt.clone();
+            glib::idle_add_local_once(move || {
+                vt.grab_focus();
+            });
+        }
+
+        Self::wire_pane_child_exited(self_ref, session_id, &new_pane_id, &new_vt);
+        Self::wire_pane_focus(self_ref, session_id, &new_pane_id, &new_vt);
+        Self::wire_pane_bell(self_ref, session_id, &new_vt);
+        Self::wire_pane_status(self_ref, session_id, &new_vt);
+
+        self_ref.borrow().notify_state_changed();
+        Ok(new_pane_id)
     }
 
     /// Close the currently focused split slot without terminating its underlying session.
@@ -2767,9 +3079,65 @@ impl SessionManager {
     }
 }
 
+/// Resolve an exact ID or unique prefix (at least 4 chars) against `candidates`.
+/// Pure helper: no GTK dependency.
+fn resolve_id_from_candidates(query: &str, candidates: &[&str]) -> Result<String, String> {
+    if query.is_empty() {
+        return Err("empty id".to_string());
+    }
+
+    if let Some(&exact) = candidates.iter().find(|&&id| id == query) {
+        return Ok(exact.to_string());
+    }
+
+    if query.len() >= 4 {
+        let matches: Vec<&str> = candidates
+            .iter()
+            .copied()
+            .filter(|id| id.starts_with(query))
+            .collect();
+        match matches.len() {
+            1 => return Ok(matches[0].to_string()),
+            n if n > 1 => {
+                return Err(format!(
+                    "ambiguous id prefix '{query}' (matches: {})",
+                    matches.join(", ")
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    Err(format!("id not found: {query}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_id_matches_exact_unique_prefix_and_rejects_ambiguous() {
+        let ids = ["1111aaaa-0000", "1111bbbb-0000", "2222cccc-0000"];
+
+        assert_eq!(
+            resolve_id_from_candidates("1111aaaa-0000", &ids).unwrap(),
+            "1111aaaa-0000",
+        );
+        assert_eq!(
+            resolve_id_from_candidates("2222", &ids).unwrap(),
+            "2222cccc-0000",
+        );
+        assert_eq!(
+            resolve_id_from_candidates("1111a", &ids).unwrap(),
+            "1111aaaa-0000",
+        );
+
+        let err = resolve_id_from_candidates("1111", &ids).unwrap_err();
+        assert!(err.contains("ambiguous"), "unexpected err: {err}");
+
+        assert!(resolve_id_from_candidates("222", &ids).is_err());
+        assert!(resolve_id_from_candidates("9999", &ids).is_err());
+    }
 
     #[test]
     fn is_shell_title_detects_user_at_host_path() {

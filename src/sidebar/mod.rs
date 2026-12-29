@@ -990,6 +990,14 @@ impl Sidebar {
         self.rows.borrow().get(session_id).map(|(row, _)| row.current_title())
     }
 
+    pub fn tab_branch(&self, session_id: &str) -> Option<String> {
+        self.rows.borrow().get(session_id).and_then(|(row, _)| row.branch())
+    }
+
+    pub fn tab_pr(&self, session_id: &str) -> Option<(String, String)> {
+        self.rows.borrow().get(session_id).and_then(|(row, _)| row.pr_info())
+    }
+
     /// Highlight tabs currently displayed in a multi-session split view with their
     /// dynamically assigned split palette colors, clearing colors from all other tabs.
     pub fn set_split_visible(&self, visible_colors: &HashMap<String, usize>) {

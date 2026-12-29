@@ -779,6 +779,65 @@ paned.sidebar-locked > separator {{
     color: {text_primary};
     background-color: {surface_hover};
 }}
+
+/* Floating terminal search bar */
+
+.search-bar {{
+    background-color: {sidebar_bg};
+    border: 1px solid {separator};
+    border-radius: {rad_6};
+    padding: {pad_4} {pad_6};
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}}
+
+.search-bar-entry {{
+    min-height: {sz_20};
+    font-size: {fs_12};
+    background-color: {window_bg};
+    color: {text_primary};
+    border: 1px solid {separator};
+    border-radius: {rad_4};
+    padding: 0 {pad_6};
+}}
+
+.search-bar-entry:focus-within {{
+    border-color: {accent};
+}}
+
+.search-bar-entry--not-found {{
+    border-color: {status_needs_input};
+    color: {status_needs_input};
+}}
+
+.search-bar-entry--error {{
+    border-color: {status_error};
+    color: {status_error};
+}}
+
+.search-toggle,
+.search-nav-btn {{
+    min-width: {sz_20};
+    min-height: {sz_20};
+    padding: 0 {pad_4};
+    border-radius: {rad_4};
+    border: 1px solid transparent;
+    background: none;
+    color: {text_secondary};
+    font-size: {fs_11};
+    font-weight: 600;
+}}
+
+.search-toggle:hover,
+.search-nav-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.search-toggle:checked {{
+    color: {accent};
+    border-color: alpha({accent}, 0.55);
+    background-color: alpha({accent}, 0.14);
+}}
 {tab_color_rules}
 "#,
         name = s.name,

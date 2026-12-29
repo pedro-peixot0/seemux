@@ -16,8 +16,102 @@ use vte4::{Format, Terminal, PtyFlags};
 use crate::config::Config;
 use crate::theme::{self, ColorScheme};
 
-const PCRE2_MULTILINE: u32 = 0x00000400;
+const PCRE2_CASELESS: u32 = 0x0000_0008;
+const PCRE2_MULTILINE: u32 = 0x0000_0400;
+const MAX_CAPTURE_LINES: usize = 5000;
 const URL_REGEX: &str = r"(?:(?:https?|ftp|file|mailto)://|www\.|\.\./|\./)[-a-zA-Z0-9+&@#/%?=~_|!:,.;]*[-a-zA-Z0-9+&@#/%=~_|]";
+
+/// Options controlling terminal scrollback search (Spec 02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub case_sensitive: bool,
+    pub use_regex: bool,
+    pub wrap_around: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            case_sensitive: false,
+            use_regex: false,
+            wrap_around: true,
+        }
+    }
+}
+
+/// Captured terminal screen / scrollback snapshot (Spec 01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenCapture {
+    pub text: String,
+    pub rows: i64,
+    pub cols: i64,
+    pub lines_returned: usize,
+    pub truncated: bool,
+}
+
+/// Build the PCRE2 pattern and flags for VTE search.
+/// Pure function: no GTK/VTE dependency.
+pub(crate) fn build_search_pattern(query: &str, opts: SearchOptions) -> (String, u32) {
+    let pattern = if opts.use_regex {
+        query.to_string()
+    } else {
+        regex::escape(query)
+    };
+
+    let mut flags = PCRE2_MULTILINE;
+    if !opts.case_sensitive {
+        flags |= PCRE2_CASELESS;
+    }
+
+    (pattern, flags)
+}
+
+/// Compute `(start_row, end_row, truncated)` for capturing terminal text.
+/// Pure function: no GTK/VTE dependency.
+fn compute_capture_row_range(
+    viewport_top: i64,
+    row_count: i64,
+    buffer_top: i64,
+    buffer_last: i64,
+    max_lines: Option<usize>,
+    include_scrollback: bool,
+) -> Option<(i64, i64, bool)> {
+    if row_count <= 0 || buffer_last < buffer_top {
+        return None;
+    }
+
+    let limit = max_lines
+        .map(|n| n.clamp(1, MAX_CAPTURE_LINES) as i64)
+        .unwrap_or(row_count.clamp(1, MAX_CAPTURE_LINES as i64));
+
+    if include_scrollback {
+        let total = buffer_last - buffer_top + 1;
+        let start = (buffer_last - limit + 1).max(buffer_top);
+        let truncated = total > limit;
+        Some((start, buffer_last, truncated))
+    } else {
+        let start = viewport_top.clamp(buffer_top, buffer_last);
+        let view_end = (start + row_count - 1).min(buffer_last);
+        let available = view_end - start + 1;
+        if available > limit {
+            Some((view_end - limit + 1, view_end, true))
+        } else {
+            Some((start, view_end, false))
+        }
+    }
+}
+
+/// Trim trailing empty/whitespace-only lines from captured VTE text while preserving
+/// leading and internal blank lines. Returns `(trimmed_text, line_count)`.
+fn trim_trailing_blank_lines(raw: &str) -> (String, usize) {
+    let normalized = raw.strip_suffix('\n').unwrap_or(raw);
+    let mut lines: Vec<&str> = normalized.split('\n').collect();
+    while lines.last().is_some_and(|l| l.trim_end().is_empty()) {
+        lines.pop();
+    }
+    let count = lines.len();
+    (lines.join("\n"), count)
+}
 
 fn url_regex_rust() -> &'static Regex {
     static URL_REGEX_RUST: OnceLock<Regex> = OnceLock::new();
@@ -197,6 +291,124 @@ impl VteTerminal {
 
     pub fn paste_clipboard(&self) {
         self.terminal.paste_clipboard();
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.terminal.has_selection()
+    }
+
+    /// Asynchronously read the active selection from the display clipboard if the
+    /// terminal currently has a selection (auto-copied on selection change).
+    pub fn read_selected_text_async(&self, cb: impl FnOnce(Option<String>) + 'static) {
+        if !self.terminal.has_selection() {
+            cb(None);
+            return;
+        }
+        let clipboard = self.terminal.display().clipboard();
+        clipboard.read_text_async(gio::Cancellable::NONE, move |res| {
+            let text = res.ok().flatten().map(|s| s.to_string());
+            cb(text);
+        });
+    }
+
+    /// Configure VTE's built-in PCRE2 search regex and wrap-around mode.
+    /// An empty query clears the search highlight cleanly.
+    pub fn set_search_query(&self, query: &str, opts: SearchOptions) -> Result<(), String> {
+        if query.is_empty() {
+            self.clear_search();
+            return Ok(());
+        }
+
+        let (pattern, flags) = build_search_pattern(query, opts);
+        match vte4::Regex::for_search(&pattern, flags) {
+            Ok(vte_regex) => {
+                self.terminal.search_set_wrap_around(opts.wrap_around);
+                self.terminal.search_set_regex(Some(&vte_regex), 0);
+                Ok(())
+            }
+            Err(err) => {
+                self.clear_search();
+                Err(err.message().to_string())
+            }
+        }
+    }
+
+    pub fn search_previous(&self) -> bool {
+        self.terminal.search_find_previous()
+    }
+
+    pub fn search_next(&self) -> bool {
+        self.terminal.search_find_next()
+    }
+
+    pub fn clear_search(&self) {
+        self.terminal.search_set_regex(None, 0);
+    }
+
+    /// Capture visible viewport text (or trailing scrollback lines) from the VTE buffer.
+    pub fn read_screen(&self, max_lines: Option<usize>, include_scrollback: bool) -> ScreenCapture {
+        let rows = self.terminal.row_count();
+        let cols = self.terminal.column_count();
+
+        if self.needs_spawn() || rows <= 0 || cols <= 0 {
+            return ScreenCapture {
+                text: String::new(),
+                rows,
+                cols,
+                lines_returned: 0,
+                truncated: false,
+            };
+        }
+
+        let Some(vadj) = self.terminal.vadjustment() else {
+            return ScreenCapture {
+                text: String::new(),
+                rows,
+                cols,
+                lines_returned: 0,
+                truncated: false,
+            };
+        };
+
+        let viewport_top = vadj.value().round() as i64;
+        let buffer_top = vadj.lower() as i64;
+        let buffer_last = (vadj.upper() as i64).saturating_sub(1).max(buffer_top);
+
+        let Some((start_row, end_row, truncated)) = compute_capture_row_range(
+            viewport_top,
+            rows,
+            buffer_top,
+            buffer_last,
+            max_lines,
+            include_scrollback,
+        ) else {
+            return ScreenCapture {
+                text: String::new(),
+                rows,
+                cols,
+                lines_returned: 0,
+                truncated: false,
+            };
+        };
+
+        let (raw_text, _len) = self.terminal.text_range_format(
+            Format::Text,
+            start_row,
+            0,
+            end_row,
+            cols - 1,
+        );
+
+        let raw = raw_text.map(|g| g.to_string()).unwrap_or_default();
+        let (text, lines_returned) = trim_trailing_blank_lines(&raw);
+
+        ScreenCapture {
+            text,
+            rows,
+            cols,
+            lines_returned,
+            truncated,
+        }
     }
 
     pub fn current_directory_uri(&self) -> Option<String> {
@@ -591,5 +803,65 @@ mod tests {
         // go past buffer_last.
         let (_top, bot) = logical_line_bounds(100, 0, 100, |_r| true);
         assert_eq!(bot, 100);
+    }
+
+    #[test]
+    fn build_search_pattern_escapes_literal_and_preserves_regex() {
+        let (pat, flags) = build_search_pattern(
+            "foo.bar[0]+(a|b)",
+            SearchOptions {
+                case_sensitive: false,
+                use_regex: false,
+                wrap_around: true,
+            },
+        );
+        assert_eq!(pat, r"foo\.bar\[0\]\+\(a\|b\)");
+        assert_eq!(flags, PCRE2_MULTILINE | PCRE2_CASELESS);
+
+        let (pat, flags) = build_search_pattern(
+            r"error:\s+\d+",
+            SearchOptions {
+                case_sensitive: true,
+                use_regex: true,
+                wrap_around: true,
+            },
+        );
+        assert_eq!(pat, r"error:\s+\d+");
+        assert_eq!(flags, PCRE2_MULTILINE);
+    }
+
+    #[test]
+    fn compute_capture_row_range_handles_viewport_and_scrollback() {
+        // Viewport only: rows 100..=139 (40 rows)
+        assert_eq!(
+            compute_capture_row_range(100, 40, 0, 139, None, false),
+            Some((100, 139, false)),
+        );
+        // Viewport capped at 10 lines -> last 10 lines of viewport
+        assert_eq!(
+            compute_capture_row_range(100, 40, 0, 139, Some(10), false),
+            Some((130, 139, true)),
+        );
+        // Scrollback: last 80 lines across 0..=139
+        assert_eq!(
+            compute_capture_row_range(100, 40, 0, 139, Some(80), true),
+            Some((60, 139, true)),
+        );
+        // Scrollback asking for more than available -> not truncated
+        assert_eq!(
+            compute_capture_row_range(100, 40, 0, 139, Some(500), true),
+            Some((0, 139, false)),
+        );
+    }
+
+    #[test]
+    fn trim_trailing_blank_lines_keeps_internal_blanks() {
+        let (text, count) = trim_trailing_blank_lines("line 1\n\nline 3\n   \n\n");
+        assert_eq!(text, "line 1\n\nline 3");
+        assert_eq!(count, 3);
+
+        let (empty, zero) = trim_trailing_blank_lines("\n  \n\n");
+        assert_eq!(empty, "");
+        assert_eq!(zero, 0);
     }
 }

@@ -26,6 +26,8 @@ pub struct TabRow {
     badge_label: Label,
     index_label: Label,
     close_btn: Button,
+    branch: RefCell<Option<String>>,
+    pr_number: RefCell<Option<String>>,
     pr_url: Rc<RefCell<Option<String>>>,
     custom_title: RefCell<Option<String>>,
     auto_title: RefCell<String>,
@@ -191,6 +193,8 @@ impl TabRow {
             badge_label,
             index_label,
             close_btn,
+            branch: RefCell::new(None),
+            pr_number: RefCell::new(None),
             pr_url,
             custom_title: RefCell::new(None),
             auto_title: RefCell::new(title.to_string()),
@@ -304,11 +308,15 @@ impl TabRow {
     pub fn set_branch(&self, branch: Option<&str>) {
         match branch {
             Some(b) if !b.is_empty() => {
+                *self.branch.borrow_mut() = Some(b.to_string());
                 self.branch_label.set_text(&format!("\u{e0a0} {b}")); // git branch icon
                 self.branch_label.set_tooltip_text(Some(b));
                 self.branch_label.set_visible(true);
             }
             _ => {
+                *self.branch.borrow_mut() = None;
+                *self.pr_number.borrow_mut() = None;
+                *self.pr_url.borrow_mut() = None;
                 self.branch_label.set_tooltip_text(None);
                 self.branch_label.set_visible(false);
                 self.pr_label.set_visible(false);
@@ -316,20 +324,32 @@ impl TabRow {
         }
     }
 
+    pub fn branch(&self) -> Option<String> {
+        self.branch.borrow().clone()
+    }
+
     pub fn set_pr(&self, pr: Option<(&str, &str)>) {
         match pr {
             Some((number, url)) => {
                 self.pr_label.set_text(&format!("\u{2014} PR#{number}"));
                 self.pr_label.set_tooltip_text(Some(url));
+                *self.pr_number.borrow_mut() = Some(number.to_string());
                 *self.pr_url.borrow_mut() = Some(url.to_string());
                 self.pr_label.set_visible(true);
             }
             None => {
                 self.pr_label.set_tooltip_text(None);
+                *self.pr_number.borrow_mut() = None;
                 *self.pr_url.borrow_mut() = None;
                 self.pr_label.set_visible(false);
             }
         }
+    }
+
+    pub fn pr_info(&self) -> Option<(String, String)> {
+        let num = self.pr_number.borrow().clone()?;
+        let url = self.pr_url.borrow().clone()?;
+        Some((num, url))
     }
 
     pub fn set_badge_count(&self, count: u32) {

@@ -58,8 +58,21 @@ impl NotificationStore {
         self.notify_change(session_id);
     }
 
+    pub fn clear_all(&mut self) {
+        let ids: Vec<String> = self.unread_count_by_session.keys().cloned().collect();
+        self.unread_count_by_session.clear();
+        self.latest_by_session.clear();
+        for id in ids {
+            self.notify_change(&id);
+        }
+    }
+
     pub fn unread_count(&self, session_id: &str) -> u32 {
         *self.unread_count_by_session.get(session_id).unwrap_or(&0)
+    }
+
+    pub fn latest_notification(&self, session_id: &str) -> Option<&Notification> {
+        self.latest_by_session.get(session_id)
     }
 
     pub fn total_unread_count(&self) -> u32 {

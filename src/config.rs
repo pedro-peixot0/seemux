@@ -43,6 +43,19 @@ pub fn step_zoom(current: f64, delta_steps: i32) -> f64 {
     clamp_zoom(base + f64::from(delta_steps) * ZOOM_STEP)
 }
 
+/// Security policy for incoming connections to the runtime Unix socket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SocketMode {
+    /// Allow any local process running as the same user (protected by `$XDG_RUNTIME_DIR` 0700 perms).
+    #[default]
+    User,
+    /// Only allow processes spawned inside seemux terminals (Linux `SO_PEERCRED` ancestry check).
+    ChildrenOnly,
+    /// Disable the Unix socket listener completely.
+    Off,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -82,6 +95,9 @@ pub struct Config {
     /// `~/.claude.json` (`hasTrustDialogAccepted: true`) before injecting resume commands.
     #[serde(default = "default_auto_trust_resumed_claude_dirs")]
     pub auto_trust_resumed_claude_dirs: bool,
+    /// Security mode for incoming Unix socket connections (`"user"`, `"children-only"`, or `"off"`).
+    #[serde(default)]
+    pub socket_mode: SocketMode,
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -121,6 +137,7 @@ impl Default for Config {
             zoom: default_zoom(),
             check_for_updates: default_check_for_updates(),
             auto_trust_resumed_claude_dirs: default_auto_trust_resumed_claude_dirs(),
+            socket_mode: SocketMode::default(),
         }
     }
 }
@@ -367,6 +384,7 @@ mod tests {
             zoom: 1.3,
             check_for_updates: false,
             auto_trust_resumed_claude_dirs: false,
+            socket_mode: SocketMode::ChildrenOnly,
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -387,6 +405,7 @@ mod tests {
         assert_eq!(parsed.zoom, 1.3);
         assert!(!parsed.check_for_updates);
         assert!(!parsed.auto_trust_resumed_claude_dirs);
+        assert_eq!(parsed.socket_mode, SocketMode::ChildrenOnly);
     }
 
     #[test]
@@ -410,6 +429,7 @@ mod tests {
         assert_eq!(parsed.zoom, DEFAULT_ZOOM); // default
         assert!(parsed.check_for_updates); // default
         assert!(parsed.auto_trust_resumed_claude_dirs); // default
+        assert_eq!(parsed.socket_mode, SocketMode::User); // default
     }
 
     #[test]

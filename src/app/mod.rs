@@ -2,6 +2,7 @@ mod actions;
 mod dialogs;
 mod hooks;
 mod keyboard;
+mod search_bar;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -82,8 +83,10 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         manager.clone(), paned.clone(), config.clone(), sidebar.clone(),
     );
 
+    let search_bar = search_bar::TerminalSearchBar::new(&terminal_overlay, manager.clone());
+
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
-    setup_common(&window, &manager, &sidebar, &notification_store, &stack, &persistence, &tray_handle);
+    setup_common(&window, &manager, &sidebar, &notification_store, &stack, &persistence, &tray_handle, &search_bar);
 
     // Quit when all tabs are closed
     let app_clone = app.clone();
@@ -142,7 +145,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         None
     }));
 
-    keyboard::setup_keyboard_shortcuts(&window, state, &manager, &sidebar, &notification_store, on_new_tab, extra_handler);
+    keyboard::setup_keyboard_shortcuts(&window, state, &manager, &sidebar, &notification_store, &search_bar, on_new_tab, extra_handler);
     keyboard::setup_zoom_scroll(&window, state);
 
     // Hide tab-index overlays when the window loses focus — the Alt key
@@ -230,6 +233,8 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         dropdown.sidebar.clone(),
     );
 
+    let search_bar = search_bar::TerminalSearchBar::new(&dropdown.terminal_overlay, dropdown.manager.clone());
+
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
     setup_common(
         dropdown.window(),
@@ -239,6 +244,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &dropdown.stack,
         &persistence,
         &tray_handle,
+        &search_bar,
     );
 
     // Register hide-dropdown action so open-url can dismiss the dropdown
@@ -308,6 +314,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &dropdown.manager,
         &dropdown.sidebar,
         &dropdown.notification_store,
+        &search_bar,
         on_new_tab,
         extra_handler,
     );
@@ -509,6 +516,7 @@ fn wire_browser_error_callback(manager: &Rc<RefCell<SessionManager>>, overlay: &
 
 /// Common setup shared by both normal and quake windows: context menu actions,
 /// terminal right-click, notification badge wiring, and DnD tab reordering.
+#[allow(clippy::too_many_arguments)]
 fn setup_common(
     window: &ApplicationWindow,
     manager: &Rc<RefCell<SessionManager>>,
@@ -517,9 +525,10 @@ fn setup_common(
     stack: &Stack,
     persistence: &Rc<StatePersistence>,
     tray_handle: &TrayHandle,
+    search_bar: &Rc<search_bar::TerminalSearchBar>,
 ) {
     actions::register_tab_actions(window, manager, sidebar, notification_store, persistence);
-    actions::register_terminal_actions(window, manager, sidebar, notification_store);
+    actions::register_terminal_actions(window, manager, sidebar, notification_store, search_bar);
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 

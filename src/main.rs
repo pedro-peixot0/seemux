@@ -45,8 +45,8 @@ fn main() -> glib::ExitCode {
 
     let quake = matches!(mode, cli::LaunchMode::Quake);
 
-    if matches!(mode, cli::LaunchMode::CommandHandled) {
-        return glib::ExitCode::SUCCESS;
+    if let cli::LaunchMode::Exit(code) = mode {
+        return glib::ExitCode::from(code);
     }
 
     let application = Application::builder()

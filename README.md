@@ -46,6 +46,8 @@
 - **Multi-Session Split Screen with Dynamic Colors & IDE Drag-and-Drop** — View and organize multiple independent sessions in flexible horizontal, vertical, grid, or main+stack layouts (`Ctrl+Click` / `Ctrl+Shift+Click`, or drag tabs/panel headers onto visual drop zones to split, move, swap, or replace panes). Dynamic 8-color palette indicators activate exclusively in split view with zero color collisions.
 - **Tab Groups & Managed Git Worktrees** — Organize work into named, collapsible groups with an optional working directory. Enable **Worktree Mode** to spin up isolated Git worktrees per tab (`Ctrl+Shift+K`), with automatic dirty/unpushed safeguards when closing a worktree tab.
 - **AI Coding Agent Integration (Claude Code, OpenCode & Pi)** — Real-time status pills (`Running`, `Needs input`, `Completed`, `Error`), unread notification badges with previews, desktop notifications via Unix socket hooks, automatic session resume across restarts with preserved CLI flags, customizable `[agent_commands]`, and automatic GitHub PR detection (`gh pr`).
+- **Programmatic CLI & JSON-RPC 2.0 Socket API** — Drive sessions, splits, terminal I/O, and notifications from scripts or AI coding agents (`seemux list`, `tree`, `identify`, `new`, `split`, `send`, `send-key`, `read-screen --scrollback`, `notify`) with `--json` output and non-intrusive focus by default.
+- **Terminal Scrollback Search (`Ctrl+Shift+F`)** — Fast floating search bar powered by VTE4's native PCRE2 engine with case-sensitive (`Aa`) and regex (`.*`) toggles across single tabs, multi-session splits, and Quake mode.
 - **Unified Zoom & Persistent Session Renaming** — Zoom both terminal text and sidebar UI together (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`) persisted to `config.toml`. Rename any session inline (`F2` / `Ctrl+Shift+R`) with a persistent `custom_title` that overrides automatic titles.
 - **Built-in Auto-Updater** — Checks GitHub Releases silently on launch, shows a discreet sidebar update banner, verifies downloads with `SHA-256`, and updates in-place (AppImage and tarball installs) with clean relaunch.
 - **Multi-Instance Isolation** — Run completely independent `seemux` instances side by side via `SEEMUX_INSTANCE=<name>` with isolated GTK app IDs, sockets, and session state.
@@ -145,6 +147,21 @@ seemux --quake            # Launch directly in Quake dropdown mode
 
 # Run a completely isolated second instance (separate socket, app ID, and sessions.json)
 SEEMUX_INSTANCE=work seemux
+```
+
+### Programmatic CLI (Scripts & AI Agents)
+
+All commands communicate with the active `seemux` Unix socket (`--socket`, `$SEEMUX_SOCKET`, `--instance`, or default runtime dir) and support `--json` for machine-readable output:
+
+```bash
+seemux list --json                                # List sessions with status, cwd, branch & PR
+seemux tree --json                                # Full group -> session -> pane hierarchy
+seemux identify                                   # Inspect current ($SEEMUX_SESSION_ID) session
+SID=$(seemux new --title "tests" -- cargo test)   # Spawn background session without stealing focus
+seemux send --session "$SID" --newline "ls -la"   # Send text to a session/pane
+seemux send-key --session "$SID" ctrl+c           # Send named keys (enter, ctrl+c, esc, up, ...)
+seemux read-screen --session "$SID" --lines 80 --scrollback
+seemux notify --title "Build" --body "All tests passed" --status completed
 ```
 
 ### Multi-Session Split Screen
@@ -275,6 +292,7 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 | Shortcut | Action |
 |----------|--------|
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste |
+| `Ctrl+Shift+F` | Find in terminal / scrollback (`Enter` up, `Shift+Enter` down, `Alt+C` case, `Alt+R` regex) |
 | `Ctrl+Click` *(terminal URL)* | Open link (`file://` text files open in Neovim, other URLs in browser) |
 | `Ctrl+=` / `Ctrl++` | Zoom in (terminal & sidebar) |
 | `Ctrl+-` | Zoom out (terminal & sidebar) |
@@ -324,6 +342,7 @@ tray_icon = "seemux"               # Tray icon name
 check_for_updates = true           # Check GitHub Releases silently on startup
 
 # AI agents & Git worktrees
+socket_mode = "user"               # Unix socket policy: "user", "children-only", or "off"
 claude_aliases = ["claude"]        # Binary aliases recognized as Claude Code
 auto_trust_resumed_claude_dirs = true # Ensure resumed Claude dirs have hasTrustDialogAccepted in ~/.claude.json
 agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams

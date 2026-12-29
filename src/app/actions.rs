@@ -262,7 +262,16 @@ pub(crate) fn register_terminal_actions(
     manager: &Rc<RefCell<SessionManager>>,
     sidebar: &Rc<Sidebar>,
     notification_store: &Rc<RefCell<NotificationStore>>,
+    search_bar: &Rc<super::search_bar::TerminalSearchBar>,
 ) {
+    // term-find
+    let bar = search_bar.clone();
+    let action = gio::SimpleAction::new("term-find", None);
+    action.connect_activate(move |_, _| {
+        bar.open();
+    });
+    window.add_action(&action);
+
     // term-copy
     let mgr = manager.clone();
     let action = gio::SimpleAction::new("term-copy", None);
@@ -547,6 +556,7 @@ pub(crate) fn setup_terminal_context_menu(stack: &Stack) {
             menu.append(Some("Copy"), Some("win.term-copy"));
         }
         menu.append(Some("Paste"), Some("win.term-paste"));
+        menu.append(Some("Find\u{2026}"), Some("win.term-find"));
 
         let split_section = gio::Menu::new();
         split_section.append(Some("Split Horizontal"), Some("win.split-h"));
