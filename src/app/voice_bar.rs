@@ -16,7 +16,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Align, Box as GtkBox, Button, Label, Orientation, Overlay, ProgressBar};
 
-use crate::config::Config;
+use crate::app_state::AppState;
 use crate::session::manager::{self, SessionManager};
 use crate::sidebar::Sidebar;
 use crate::terminal::VteTerminal;
@@ -82,18 +82,18 @@ pub(crate) struct VoiceOverlayBar {
     target_terminal: Rc<RefCell<Option<Rc<VteTerminal>>>>,
 
     dialog_overlay: Overlay,
+    app_state: Rc<AppState>,
     manager: Rc<RefCell<SessionManager>>,
     sidebar: Rc<Sidebar>,
-    config: Rc<RefCell<Config>>,
 }
 
 impl VoiceOverlayBar {
     pub(crate) fn new(
         terminal_overlay: &Overlay,
         dialog_overlay: &Overlay,
+        app_state: Rc<AppState>,
         manager: Rc<RefCell<SessionManager>>,
         sidebar: Rc<Sidebar>,
-        config: Rc<RefCell<Config>>,
     ) -> Rc<Self> {
         let container = GtkBox::new(Orientation::Vertical, 6);
         container.add_css_class("voice-bar");
@@ -185,9 +185,9 @@ impl VoiceOverlayBar {
             session: Rc::new(RefCell::new(None)),
             target_terminal: Rc::new(RefCell::new(None)),
             dialog_overlay: dialog_overlay.clone(),
+            app_state,
             manager,
             sidebar,
-            config,
         });
 
         bar.wire_signals(&settings_btn, &cancel_btn);
@@ -276,7 +276,7 @@ impl VoiceOverlayBar {
         }
     }
 
-    /// Open the Voice Dictation settings / API key setup dialog.
+    /// Open the unified Settings overlay directly to the Voice tab.
     pub(crate) fn open_settings(self: &Rc<Self>, start_after_save: bool) {
         let on_saved: Option<Box<dyn Fn()>> = if start_after_save {
             let weak = Rc::downgrade(self);
@@ -289,15 +289,23 @@ impl VoiceOverlayBar {
             None
         };
 
-        super::dialogs::show_voice_settings_overlay(
+        super::settings_dialog::show_settings_overlay(
             &self.dialog_overlay,
+            &self.app_state,
             &self.manager,
-            &self.config,
+            &self.sidebar,
+            super::settings_dialog::SettingsTab::Voice,
             on_saved,
         );
     }
 
     fn start_recording(self: &Rc<Self>) {
+        let voice_cfg = self.app_state.config.borrow().voice.clone();
+        if !voice_cfg.enabled {
+            self.open_settings(true);
+            return;
+        }
+
         let Some(resolved) = voice::credentials::load_api_key() else {
             self.open_settings(true);
             return;
@@ -311,7 +319,6 @@ impl VoiceOverlayBar {
             .map(PathBuf::from);
         *self.target_terminal.borrow_mut() = target;
 
-        let voice_cfg = self.config.borrow().voice.clone();
         let badge_text = match (voice_cfg.mode, voice_cfg.post_process) {
             (crate::config::VoiceTranscriptionMode::Smart, true) => "SMART + LLM",
             (crate::config::VoiceTranscriptionMode::Smart, false) => "SMART",
@@ -333,7 +340,9 @@ impl VoiceOverlayBar {
 
         self.set_ui_state(VoiceUiState::Connecting, "Connecting to Gemini\u{2026}");
         self.transcript_label
-            .set_markup(&format_transcript_markup("", ""));
+            .remove_css_class("voice-transcript-label--error");
+        self.transcript_label
+            .set_markup("<span alpha=\"55%\">Connecting to Gemini Live\u{2026}</span>");
         self.level_bar.set_fraction(0.0);
         self.level_bar.set_visible(true);
         self.timer_label.set_text("0:00");
@@ -377,6 +386,8 @@ impl VoiceOverlayBar {
         self.started_at.set(None);
         self.container.set_visible(false);
         self.sidebar.set_voice_recording(false);
+        self.transcript_label
+            .remove_css_class("voice-transcript-label--error");
         self.clear_dot_classes();
 
         let target = self.target_terminal.borrow_mut().take();
@@ -385,6 +396,19 @@ impl VoiceOverlayBar {
         } else {
             super::refocus_terminal(&self.manager);
         }
+    }
+
+    fn show_error(&self, msg: &str) {
+        self.session.borrow_mut().take();
+        self.set_ui_state(VoiceUiState::Error, "Voice error");
+        self.sidebar.set_voice_recording(false);
+        self.level_bar.set_visible(false);
+        self.timer_label.set_visible(false);
+        self.done_btn.set_label("Retry");
+        self.done_btn.set_sensitive(true);
+        self.transcript_label
+            .add_css_class("voice-transcript-label--error");
+        self.transcript_label.set_text(msg);
     }
 
     fn poll_session(&self, gen_id: u64) -> glib::ControlFlow {
@@ -424,6 +448,10 @@ impl VoiceOverlayBar {
                 VoiceEvent::Listening { backend } => {
                     self.set_ui_state(VoiceUiState::Listening, "Listening");
                     self.status_label.set_tooltip_text(Some(backend));
+                    self.transcript_label
+                        .remove_css_class("voice-transcript-label--error");
+                    self.transcript_label
+                        .set_markup(&format_transcript_markup("", ""));
                 }
                 VoiceEvent::AudioLevel(level) => {
                     self.level_bar.set_fraction(f64::from(level));
@@ -452,6 +480,8 @@ impl VoiceOverlayBar {
                     self.started_at.set(None);
                     self.container.set_visible(false);
                     self.sidebar.set_voice_recording(false);
+                    self.transcript_label
+                        .remove_css_class("voice-transcript-label--error");
                     self.clear_dot_classes();
 
                     if let Some(vt) = target {
@@ -471,22 +501,14 @@ impl VoiceOverlayBar {
                     return glib::ControlFlow::Break;
                 }
                 VoiceEvent::Error(msg) => {
-                    self.session.borrow_mut().take();
-                    self.set_ui_state(VoiceUiState::Error, "Voice error");
-                    self.sidebar.set_voice_recording(false);
-                    self.level_bar.set_visible(false);
-                    self.timer_label.set_visible(false);
-                    self.done_btn.set_label("Retry");
-                    self.done_btn.set_sensitive(true);
-                    self.transcript_label.set_text(&msg);
+                    self.show_error(&msg);
                     return glib::ControlFlow::Break;
                 }
             }
         }
 
-        if disconnected && self.state.get() != VoiceUiState::Idle {
-            self.session.borrow_mut().take();
-            self.close_and_refocus();
+        if disconnected && !matches!(self.state.get(), VoiceUiState::Idle | VoiceUiState::Error) {
+            self.show_error("Voice session ended unexpectedly.");
             return glib::ControlFlow::Break;
         }
 

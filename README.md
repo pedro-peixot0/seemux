@@ -288,6 +288,7 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste |
 | `Ctrl+Shift+F` | Find in terminal / scrollback (`Enter` up, `Shift+Enter` down, `Alt+C` case, `Alt+R` regex) |
 | `Ctrl+Shift+M` | Toggle streaming voice dictation (`Enter` or `Ctrl+Shift+M` to paste, `Esc` to cancel) |
+| `Ctrl+,` | Open Settings (General, Voice Dictation, AI Agents & Skills) |
 | `Ctrl+Click` *(terminal URL)* | Open link (`file://` text files open in Neovim, other URLs in browser) |
 | `Ctrl+=` / `Ctrl++` | Zoom in (terminal & sidebar) |
 | `Ctrl+-` | Zoom out (terminal & sidebar) |
@@ -298,7 +299,7 @@ When `check_for_updates = true` (enabled by default), `seemux` performs a silent
 <details>
 <summary>Context menus & Drag-and-Drop</summary>
 
-- **Terminal right-click**: Copy, Paste, Find, Voice Dictation, Voice Settings, Split Horizontal, Split Vertical, Close — plus *Open in Editor (neovim)* / *Open with external App* on `file://` links, or *Open URL* on web links.
+- **Terminal right-click**: Copy, Paste, Find, Voice Dictation, Settings, Split Horizontal, Split Vertical, Close — plus *Open in Editor (neovim)* / *Open with external App* on `file://` links, or *Open URL* on web links.
 - **Tab right-click**: Rename Tab, Open in Split (Right), Open in Split (Down), Close, Close Others.
 - **Group header right-click**: Rename Group, Set Working Directory, Toggle Worktree Mode, Delete Group.
 - **Split pane header right-click**: Rotate Split (`H ↔ V`), Layout Presets (*Side by Side*, *Stacked*, *Grid*, *Main + Stack*), Close Split Pane.
@@ -351,6 +352,7 @@ agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Te
 
 # Streaming voice dictation (Gemini Live API; API key stored separately in ~/.config/seemux/voice.key or $GEMINI_API_KEY)
 [voice]
+enabled = true                     # Enable/disable Voice Dictation button & Ctrl+Shift+M
 model = "gemini-transcribe-live-1" # Gemini Live streaming STT model
 mode = "smart"                     # "smart" (disfluency/self-correction cleanup) or "verbatim"
 # language_codes = ["pt-BR", "en-US"] # Empty = auto-detect + multilingual code-switching

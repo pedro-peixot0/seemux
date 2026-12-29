@@ -2151,6 +2151,13 @@ impl SessionManager {
         }
     }
 
+    /// Re-apply theme colors and font across every terminal in every session.
+    pub fn apply_appearance(&self, config: &crate::config::Config) {
+        for sv in self.split_views.values() {
+            sv.apply_appearance(config);
+        }
+    }
+
     /// Navigate between split panes in the active session, crossing over into
     /// adjacent split sessions when reaching the edge of internal panes.
     pub fn navigate_pane(&mut self, direction: Direction) {

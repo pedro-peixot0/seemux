@@ -359,6 +359,13 @@ impl SplitView {
         }
     }
 
+    /// Re-apply theme colors and font across every terminal pane in this split view.
+    pub fn apply_appearance(&self, config: &crate::config::Config) {
+        for terminal in self.panes.borrow().values() {
+            terminal.apply_appearance(config);
+        }
+    }
+
     /// Returns true if any pane has not yet been spawned.
     pub fn needs_spawn(&self) -> bool {
         self.panes.borrow().values().any(|t| t.needs_spawn())

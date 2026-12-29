@@ -3,6 +3,7 @@ mod dialogs;
 mod hooks;
 mod keyboard;
 mod search_bar;
+mod settings_dialog;
 mod voice_bar;
 
 use std::cell::{Cell, RefCell};
@@ -48,6 +49,8 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     };
     let sidebar = Rc::new(Sidebar::new(scheme));
     sidebar.set_configured_editor(config.borrow().editor.clone());
+    sidebar.set_voice_enabled(config.borrow().voice.enabled);
+    settings_dialog::refresh_settings_badge(&sidebar, &config.borrow());
 
     let stack = Stack::new();
     stack.set_hexpand(true);
@@ -89,10 +92,12 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let voice_bar = voice_bar::VoiceOverlayBar::new(
         &terminal_overlay,
         &overlay,
+        state.clone(),
         manager.clone(),
         sidebar.clone(),
-        config.clone(),
     );
+
+    let open_settings = make_open_settings_action(&overlay, state, &manager, &sidebar);
 
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
     setup_common(
@@ -105,6 +110,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         &tray_handle,
         &search_bar,
         &voice_bar,
+        open_settings.clone(),
     );
 
     // Quit when all tabs are closed
@@ -136,9 +142,10 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     sidebar.connect_new_group(move || create_group_btn());
 
-    // Wire sidebar header buttons (Voice Dictation + AI Agent Integration Skill)
+    // Wire sidebar Voice button + bottom Settings footer button
     wire_voice_buttons(&sidebar, &voice_bar);
-    wire_agent_skills_button(&sidebar, &overlay, &manager, &config);
+    let open_settings_btn = open_settings.clone();
+    sidebar.connect_settings(move || open_settings_btn());
 
     // Create dropdown window (shown via `seemux toggle` CLI command)
     let dropdown = Rc::new(crate::dropdown::DropdownWindow::new(app, state));
@@ -177,6 +184,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         &search_bar,
         &voice_bar,
         on_new_tab,
+        open_settings,
         extra_handler,
     );
     keyboard::setup_zoom_scroll(&window, state);
@@ -208,7 +216,6 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
 
     setup_update_check(app, state, &sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&manager, true);
-    schedule_agent_skills_prompt(&overlay, &manager, &config);
 }
 
 pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
@@ -221,6 +228,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     };
 
     let dropdown = Rc::new(crate::dropdown::DropdownWindow::new(app, state));
+    settings_dialog::refresh_settings_badge(&dropdown.sidebar, &state.config.borrow());
 
     wire_sidebar_collapse(&dropdown.sidebar, &dropdown.paned, &state.config);
 
@@ -273,9 +281,16 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     let voice_bar = voice_bar::VoiceOverlayBar::new(
         &dropdown.terminal_overlay,
         &dropdown.overlay,
+        state.clone(),
         dropdown.manager.clone(),
         dropdown.sidebar.clone(),
-        state.config.clone(),
+    );
+
+    let open_settings = make_open_settings_action(
+        &dropdown.overlay,
+        state,
+        &dropdown.manager,
+        &dropdown.sidebar,
     );
 
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
@@ -289,6 +304,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &tray_handle,
         &search_bar,
         &voice_bar,
+        open_settings.clone(),
     );
 
     // Register hide-dropdown action so open-url can dismiss the dropdown
@@ -335,7 +351,8 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     dropdown.sidebar.connect_new_group(move || create_group_btn());
     wire_voice_buttons(&dropdown.sidebar, &voice_bar);
-    wire_agent_skills_button(&dropdown.sidebar, &dropdown.overlay, &dropdown.manager, &state.config);
+    let open_settings_btn = open_settings.clone();
+    dropdown.sidebar.connect_settings(move || open_settings_btn());
 
     // Keyboard shortcuts
     let on_new_tab = make_new_tab_action(&dropdown.manager, &dropdown.sidebar, &dropdown.notification_store);
@@ -363,6 +380,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &search_bar,
         &voice_bar,
         on_new_tab,
+        open_settings,
         extra_handler,
     );
     keyboard::setup_zoom_scroll(dropdown.window(), state);
@@ -464,14 +482,35 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     setup_update_check(app, state, &dropdown.sidebar, &persistence, &tray_handle);
     schedule_deferred_spawn(&dropdown.manager, false);
-    schedule_agent_skills_prompt(&dropdown.overlay, &dropdown.manager, &state.config);
 
     // Present the window off-screen, ready for the first toggle
     dropdown.present_hidden();
 }
 
+fn make_open_settings_action(
+    overlay: &Overlay,
+    state: &Rc<AppState>,
+    manager: &Rc<RefCell<SessionManager>>,
+    sidebar: &Rc<Sidebar>,
+) -> Rc<dyn Fn()> {
+    let ov = overlay.clone();
+    let st = state.clone();
+    let mgr = manager.clone();
+    let sid = sidebar.clone();
+    Rc::new(move || {
+        settings_dialog::show_settings_overlay(
+            &ov,
+            &st,
+            &mgr,
+            &sid,
+            settings_dialog::SettingsTab::General,
+            None,
+        );
+    })
+}
+
 /// Wire the sidebar header microphone button: left-click toggles voice dictation,
-/// right-click opens Voice Settings.
+/// right-click opens Settings directly on the Voice tab.
 fn wire_voice_buttons(sidebar: &Rc<Sidebar>, voice_bar: &Rc<voice_bar::VoiceOverlayBar>) {
     let vbar_click = voice_bar.clone();
     sidebar.connect_voice_dictation(move || {
@@ -481,59 +520,6 @@ fn wire_voice_buttons(sidebar: &Rc<Sidebar>, voice_bar: &Rc<voice_bar::VoiceOver
     let vbar_settings = voice_bar.clone();
     sidebar.connect_voice_settings(move || {
         vbar_settings.open_settings(false);
-    });
-}
-
-/// Wire the sidebar header button so users can inspect, install, or remove
-/// the optional global AI coding agent skill at any time.
-fn wire_agent_skills_button(
-    sidebar: &Rc<Sidebar>,
-    overlay: &Overlay,
-    manager: &Rc<RefCell<SessionManager>>,
-    config: &Rc<RefCell<crate::config::Config>>,
-) {
-    let ov = overlay.clone();
-    let mgr = manager.clone();
-    let cfg = config.clone();
-    sidebar.connect_agent_skills(move || {
-        dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, false, false);
-    });
-}
-
-/// Offer the transparent, strictly opt-in AI Agent Integration Skill dialog once on startup
-/// for both fresh installs and existing users upgrading from older versions, or when an
-/// opted-in installation has a bundled skill update available.
-fn schedule_agent_skills_prompt(
-    overlay: &Overlay,
-    manager: &Rc<RefCell<SessionManager>>,
-    config: &Rc<RefCell<crate::config::Config>>,
-) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static PROMPT_CHECKED: AtomicBool = AtomicBool::new(false);
-
-    if PROMPT_CHECKED.swap(true, Ordering::Relaxed) {
-        return;
-    }
-
-    let ov = overlay.clone();
-    let mgr = manager.clone();
-    let cfg = config.clone();
-
-    glib::timeout_add_local_once(Duration::from_millis(450), move || {
-        let (status, aliases) = {
-            let c = cfg.borrow();
-            (c.agent_skills_status, c.claude_aliases.clone())
-        };
-        let targets = crate::skills::inspect_targets(&aliases);
-        match crate::skills::evaluate_startup_prompt(status, &targets) {
-            crate::skills::StartupPrompt::None => {}
-            crate::skills::StartupPrompt::OfferInstall => {
-                dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, true, false);
-            }
-            crate::skills::StartupPrompt::OfferUpdate => {
-                dialogs::show_agent_skills_overlay(&ov, &mgr, &cfg, true, true);
-            }
-        }
     });
 }
 
@@ -644,6 +630,7 @@ fn setup_common(
     tray_handle: &TrayHandle,
     search_bar: &Rc<search_bar::TerminalSearchBar>,
     voice_bar: &Rc<voice_bar::VoiceOverlayBar>,
+    on_open_settings: Rc<dyn Fn()>,
 ) {
     actions::register_tab_actions(window, manager, sidebar, notification_store, persistence);
     actions::register_terminal_actions(
@@ -653,6 +640,7 @@ fn setup_common(
         notification_store,
         search_bar,
         voice_bar,
+        on_open_settings,
     );
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);

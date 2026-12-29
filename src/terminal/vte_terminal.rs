@@ -281,6 +281,15 @@ impl VteTerminal {
         self.terminal.set_font_scale(scale);
     }
 
+    /// Re-apply color scheme and font description live without restarting the shell.
+    pub fn apply_appearance(&self, config: &Config) {
+        let scheme = theme::get_scheme(&config.color_scheme);
+        Self::apply_colors(&self.terminal, scheme);
+        let font = pango::FontDescription::from_string(&config.font_description());
+        self.terminal.set_font(Some(&font));
+        self.terminal.set_font_scale(config.zoom);
+    }
+
     pub fn feed_child(&self, data: &[u8]) {
         self.terminal.feed_child(data);
     }

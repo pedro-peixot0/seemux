@@ -121,6 +121,49 @@ fn clear_api_key_at(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Extract a human-readable error message from a Gemini REST error JSON response.
+fn parse_validation_error_body(body: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(body).ok()?;
+    val.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Perform a lightweight REST check against the Gemini API to verify that `api_key`
+/// is valid and has access to `model` (e.g. `gemini-transcribe-live-1`).
+pub fn validate_api_key(api_key: &str, model: &str) -> Result<String, String> {
+    let clean_key = sanitize_key(api_key)
+        .ok_or_else(|| "Enter a Gemini API key first.".to_string())?;
+    let model_id = model.strip_prefix("models/").unwrap_or(model);
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model_id}?key={clean_key}"
+    );
+
+    let resp = minreq::get(&url)
+        .with_timeout(8)
+        .send()
+        .map_err(|e| {
+            format!(
+                "Network error: {}",
+                super::protocol::redact_api_key(&e.to_string(), &clean_key)
+            )
+        })?;
+
+    let status = resp.status_code;
+    let body = resp.as_str().unwrap_or("");
+    if (200..300).contains(&status) {
+        return Ok(format!("API key valid \u{2014} {model_id} is accessible."));
+    }
+
+    let detail = parse_validation_error_body(body)
+        .map(|m| super::protocol::redact_api_key(&m, &clean_key))
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(format!("Gemini API error ({status}): {detail}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +220,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("voice.key");
         assert!(save_api_key_to(&path, "   \n").is_err());
+    }
+
+    #[test]
+    fn parse_validation_error_body_extracts_gemini_message() {
+        let json = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key."}}"#;
+        assert_eq!(
+            parse_validation_error_body(json).as_deref(),
+            Some("API key not valid. Please pass a valid API key.")
+        );
+        assert_eq!(parse_validation_error_body("not json"), None);
+        assert_eq!(parse_validation_error_body(r#"{"error":{"message":"   "}}"#), None);
     }
 }

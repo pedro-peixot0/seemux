@@ -186,6 +186,8 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
     let setup_deadline = Instant::now() + SETUP_TIMEOUT;
     let mut setup_done = false;
     let mut pending_stop = false;
+    let mut chunks_sent: usize = 0;
+    let mut peak_level: f32 = 0.0;
 
     while !setup_done {
         while let Ok(cmd) = cmd_rx.try_recv() {
@@ -202,10 +204,23 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
             }
         }
 
-        while let Ok(chunk) = capture.receiver().try_recv() {
-            let level = compute_pcm_level(&chunk);
-            let _ = event_tx.send(VoiceEvent::AudioLevel(level));
-            early_pcm.push_back(chunk);
+        loop {
+            match capture.receiver().try_recv() {
+                Ok(chunk) => {
+                    let level = compute_pcm_level(&chunk);
+                    peak_level = peak_level.max(level);
+                    let _ = event_tx.send(VoiceEvent::AudioLevel(level));
+                    early_pcm.push_back(chunk);
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let detail = capture.describe_exit_error();
+                    capture.abort();
+                    let _ = ws.close(None);
+                    let _ = event_tx.send(VoiceEvent::Error(detail));
+                    return;
+                }
+            }
         }
 
         if Instant::now() >= setup_deadline {
@@ -264,6 +279,7 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
             let _ = event_tx.send(VoiceEvent::Error(format!("Audio stream error: {clean}")));
             return;
         }
+        chunks_sent += 1;
     }
 
     // 5. Bidirectional live streaming loop.
@@ -291,15 +307,29 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
             should_stop = true;
         }
 
-        // Send captured PCM chunks
-        while let Ok(chunk) = capture.receiver().try_recv() {
-            let level = compute_pcm_level(&chunk);
-            let _ = event_tx.send(VoiceEvent::AudioLevel(level));
-            if let Err(err) = ws.send(Message::Text(build_audio_chunk_message(&chunk))) {
-                capture.abort();
-                let clean = redact_api_key(&err.to_string(), &req.api_key);
-                let _ = event_tx.send(VoiceEvent::Error(format!("Audio send failed: {clean}")));
-                return;
+        // Send captured PCM chunks (and immediately surface unexpected mic backend death)
+        loop {
+            match capture.receiver().try_recv() {
+                Ok(chunk) => {
+                    let level = compute_pcm_level(&chunk);
+                    peak_level = peak_level.max(level);
+                    let _ = event_tx.send(VoiceEvent::AudioLevel(level));
+                    if let Err(err) = ws.send(Message::Text(build_audio_chunk_message(&chunk))) {
+                        capture.abort();
+                        let clean = redact_api_key(&err.to_string(), &req.api_key);
+                        let _ = event_tx.send(VoiceEvent::Error(format!("Audio send failed: {clean}")));
+                        return;
+                    }
+                    chunks_sent += 1;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let detail = capture.describe_exit_error();
+                    capture.abort();
+                    let _ = ws.close(None);
+                    let _ = event_tx.send(VoiceEvent::Error(detail));
+                    return;
+                }
             }
         }
 
@@ -363,12 +393,17 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
     let _ = event_tx.send(VoiceEvent::Finalizing);
     let tail_chunks = capture.stop_and_drain();
     for chunk in tail_chunks {
-        let _ = ws.send(Message::Text(build_audio_chunk_message(&chunk)));
+        let level = compute_pcm_level(&chunk);
+        peak_level = peak_level.max(level);
+        if ws.send(Message::Text(build_audio_chunk_message(&chunk))).is_ok() {
+            chunks_sent += 1;
+        }
     }
     let _ = ws.send(Message::Text(build_activity_end_message()));
 
     let finalize_deadline = Instant::now() + FINALIZE_TIMEOUT;
     let mut got_final_after_end: Option<Instant> = None;
+    let mut finalize_error: Option<String> = None;
 
     while Instant::now() < finalize_deadline {
         if matches!(cmd_rx.try_recv(), Ok(VoiceCommand::Cancel)) {
@@ -415,13 +450,44 @@ fn run_session(req: SessionRequest, cmd_rx: Receiver<VoiceCommand>, event_tx: Se
                 return;
             }
             WsPoll::Message(_) | WsPoll::Timeout => {}
-            WsPoll::Closed(_) | WsPoll::Err(_) => break,
+            WsPoll::Closed(reason) => {
+                if !reason.is_empty() {
+                    finalize_error = Some(format!(
+                        "Gemini Live closed during finalization: {}",
+                        redact_api_key(&reason, &req.api_key)
+                    ));
+                }
+                break;
+            }
+            WsPoll::Err(err) => {
+                finalize_error = Some(redact_api_key(&err, &req.api_key));
+                break;
+            }
         }
     }
 
     let _ = ws.close(None);
 
     let mut final_text = accumulator.best_final_text();
+
+    // Never fail silently when stopping with zero transcribed text: explain why.
+    if final_text.trim().is_empty() {
+        let err = if let Some(detail) = finalize_error {
+            detail
+        } else if chunks_sent == 0 {
+            format!(
+                "No audio captured from {backend_name}. Check your microphone or audio service."
+            )
+        } else if peak_level < 0.002 {
+            format!(
+                "Microphone ({backend_name}) captured silence — check your default input device or mute state."
+            )
+        } else {
+            "No speech detected (Gemini returned an empty transcript).".to_string()
+        };
+        let _ = event_tx.send(VoiceEvent::Error(err));
+        return;
+    }
 
     // 7. Optional second-pass LLM post-processing before pasting.
     if req.config.post_process && !final_text.trim().is_empty() {

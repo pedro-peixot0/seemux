@@ -207,6 +207,41 @@ impl AppState {
         self.schedule_config_save();
     }
 
+    /// Apply updated configuration live across all open windows, terminals, sidebars,
+    /// and runtime shims (theme CSS, terminal colors/font, editor, voice toggle, tmux shim).
+    pub fn apply_settings_live(&self) {
+        let cfg = self.config.borrow().clone();
+
+        if let Some(ref provider) = *self.theme_provider.borrow() {
+            let scheme = theme::get_scheme(&cfg.color_scheme);
+            provider.load_from_string(&theme::generate_css(scheme, cfg.zoom));
+        }
+
+        let mut managers = self.managers.borrow_mut();
+        managers.retain(|weak| {
+            if let Some(mgr) = weak.upgrade() {
+                if let Ok(m) = mgr.try_borrow() {
+                    m.apply_appearance(&cfg);
+                }
+                true
+            } else {
+                false
+            }
+        });
+        drop(managers);
+
+        for win in self.live_windows() {
+            win.sidebar.set_configured_editor(cfg.editor.clone());
+            win.sidebar.set_voice_enabled(cfg.voice.enabled);
+        }
+
+        if cfg.agent_teams_shim {
+            crate::runtime::deploy_tmux_shim();
+        } else {
+            crate::runtime::remove_tmux_shim();
+        }
+    }
+
     fn schedule_config_save(&self) {
         if let Some(source_id) = self.zoom_save_source.take() {
             source_id.remove();

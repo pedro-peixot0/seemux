@@ -7,9 +7,12 @@
 
 use std::env;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::{
+    Arc, Mutex,
+    mpsc::{self, Receiver},
+};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,6 +22,11 @@ pub const SAMPLE_RATE_HZ: u32 = 16_000;
 pub const CHUNK_BYTES: usize = 3_200;
 /// Maximum queued chunks (~10 seconds) so capture never grows memory unboundedly.
 const MAX_QUEUED_CHUNKS: usize = 100;
+/// Maximum bytes of child stderr retained for error reporting.
+const MAX_STDERR_BYTES: usize = 2_048;
+/// Brief startup probe window to catch immediate backend crashes (e.g. bad flag or stopped daemon)
+/// and transparently fall back to the next available audio backend.
+const STARTUP_HEALTH_CHECK: Duration = Duration::from_millis(120);
 
 /// Supported Linux command-line audio capture backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,19 +54,26 @@ impl AudioBackend {
     }
 
     /// Build command arguments to stream 16 kHz mono s16le raw PCM to stdout.
-    pub fn build_args(self, device: Option<&str>) -> Vec<String> {
+    ///
+    /// For PipeWire (`pw-record`), PipeWire 1.2+ requires `--raw` to avoid wrapping
+    /// stdout (`-`) in an `.au` container, whereas PipeWire 1.0.x (Ubuntu 24.04 /
+    /// Linux Mint 22) rejects `--raw` and streams raw PCM to `-` by default.
+    pub fn build_args_for(self, device: Option<&str>, pw_supports_raw: bool) -> Vec<String> {
         let dev = device.map(str::trim).filter(|d| !d.is_empty());
         match self {
             Self::PipeWire => {
-                let mut args = vec![
-                    "--raw".to_string(),
+                let mut args = Vec::new();
+                if pw_supports_raw {
+                    args.push("--raw".to_string());
+                }
+                args.extend([
                     "--rate".to_string(),
                     SAMPLE_RATE_HZ.to_string(),
                     "--channels".to_string(),
                     "1".to_string(),
                     "--format".to_string(),
                     "s16".to_string(),
-                ];
+                ]);
                 if let Some(target) = dev {
                     args.push("--target".to_string());
                     args.push(target.to_string());
@@ -72,6 +87,7 @@ impl AudioBackend {
                     "--format=s16le".to_string(),
                     format!("--rate={SAMPLE_RATE_HZ}"),
                     "--channels=1".to_string(),
+                    "--latency-msec=40".to_string(),
                 ];
                 if let Some(source) = dev {
                     args.push(format!("--device={source}"));
@@ -100,16 +116,63 @@ impl AudioBackend {
             }
         }
     }
+
+    /// Convenience wrapper assuming modern `pw-record --raw` support.
+    #[cfg(test)]
+    pub fn build_args(self, device: Option<&str>) -> Vec<String> {
+        self.build_args_for(device, true)
+    }
+}
+
+/// Remove AppImage-injected library loader overrides before invoking host audio CLI tools
+/// so system binaries like `/usr/bin/pw-record` link against the host's libraries cleanly.
+fn sanitize_host_command(cmd: &mut Command) {
+    if env::var_os("APPIMAGE").is_some() {
+        for var in [
+            "APPIMAGE",
+            "APPDIR",
+            "ARGV0",
+            "OWD",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "SHARUN_DIR",
+        ] {
+            cmd.env_remove(var);
+        }
+    }
+}
+
+/// Detect whether `pw-record` accepts `--raw` (PipeWire 1.2+) or not (PipeWire 1.0.x).
+fn pw_record_supports_raw(bin_path: &Path) -> bool {
+    let mut cmd = Command::new(bin_path);
+    cmd.arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    sanitize_host_command(&mut cmd);
+
+    let Ok(output) = cmd.output() else {
+        return false;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout.contains("--raw") || stderr.contains("--raw")
 }
 
 /// Detect the best available Linux audio capture backend on `$PATH`.
 pub fn detect_backend() -> Option<(AudioBackend, PathBuf)> {
+    detect_available_backends().into_iter().next()
+}
+
+/// Return all available Linux audio capture backends found on `$PATH` in priority order.
+pub fn detect_available_backends() -> Vec<(AudioBackend, PathBuf)> {
+    let mut found = Vec::new();
     for backend in [AudioBackend::PipeWire, AudioBackend::PulseAudio, AudioBackend::Alsa] {
         if let Some(path) = find_on_path(backend.binary_name()) {
-            return Some((backend, path));
+            found.push((backend, path));
         }
     }
-    None
+    found
 }
 
 fn find_on_path(binary: &str) -> Option<PathBuf> {
@@ -129,21 +192,56 @@ pub struct AudioCapture {
     child: Child,
     rx: Receiver<Vec<u8>>,
     reader: Option<JoinHandle<()>>,
+    stderr_reader: Option<JoinHandle<()>>,
+    stderr_buf: Arc<Mutex<String>>,
 }
 
 impl AudioCapture {
-    /// Start capturing 16 kHz mono s16le PCM immediately.
+    /// Start capturing 16 kHz mono s16le PCM immediately, automatically falling back
+    /// across available backends (`pw-record` → `parecord` → `arecord`) if a backend
+    /// fails to launch or exits immediately on startup.
     pub fn start(device: Option<&str>) -> Result<Self, String> {
-        let (backend, bin_path) = detect_backend().ok_or_else(|| {
-            "No audio capture tool found on PATH. Install PipeWire (`pw-record`), PulseAudio (`parecord`), or ALSA (`arecord`).".to_string()
-        })?;
+        let candidates = detect_available_backends();
+        if candidates.is_empty() {
+            return Err(
+                "No audio capture tool found on PATH. Install PipeWire (`pw-record`), PulseAudio (`parecord`), or ALSA (`arecord`).".to_string()
+            );
+        }
 
-        let args = backend.build_args(device);
-        let mut child = Command::new(&bin_path)
-            .args(&args)
+        let mut failures: Vec<String> = Vec::new();
+        for (backend, bin_path) in candidates {
+            match Self::start_backend(backend, &bin_path, device) {
+                Ok(capture) => return Ok(capture),
+                Err(err) => {
+                    eprintln!("seemux: voice audio backend {} failed: {err}", backend.binary_name());
+                    failures.push(err);
+                }
+            }
+        }
+
+        Err(format!("Microphone capture failed: {}", failures.join(" | ")))
+    }
+
+    fn start_backend(
+        backend: AudioBackend,
+        bin_path: &Path,
+        device: Option<&str>,
+    ) -> Result<Self, String> {
+        let pw_raw = if backend == AudioBackend::PipeWire {
+            pw_record_supports_raw(bin_path)
+        } else {
+            false
+        };
+        let args = backend.build_args_for(device, pw_raw);
+
+        let mut cmd = Command::new(bin_path);
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped());
+        sanitize_host_command(&mut cmd);
+
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start {}: {e}", backend.binary_name()))?;
 
@@ -151,6 +249,30 @@ impl AudioCapture {
             .stdout
             .take()
             .ok_or_else(|| format!("{} did not expose stdout", backend.binary_name()))?;
+        let stderr = child.stderr.take();
+
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_reader = stderr.and_then(|mut err_pipe| {
+            let buf_arc = stderr_buf.clone();
+            thread::Builder::new()
+                .name("seemux-voice-mic-err".to_string())
+                .spawn(move || {
+                    let mut chunk = [0u8; 512];
+                    while let Ok(n) = err_pipe.read(&mut chunk) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Ok(mut locked) = buf_arc.lock()
+                            && locked.len() < MAX_STDERR_BYTES
+                        {
+                            let text = String::from_utf8_lossy(&chunk[..n]);
+                            let remain = MAX_STDERR_BYTES - locked.len();
+                            locked.push_str(&text.chars().take(remain).collect::<String>());
+                        }
+                    }
+                })
+                .ok()
+        });
 
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED_CHUNKS);
 
@@ -186,12 +308,28 @@ impl AudioCapture {
             })
             .map_err(|e| format!("Failed to spawn audio reader thread: {e}"))?;
 
-        Ok(Self {
+        let mut capture = Self {
             backend,
             child,
             rx,
             reader: Some(reader),
-        })
+            stderr_reader,
+            stderr_buf,
+        };
+
+        // Brief startup health check: if the recorder exits immediately (e.g. bad option,
+        // no PipeWire daemon, invalid device), report the exact stderr and allow fallback.
+        let deadline = Instant::now() + STARTUP_HEALTH_CHECK;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = capture.child.try_wait() {
+                let err = capture.describe_exit_error();
+                capture.cleanup_child();
+                return Err(err);
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        Ok(capture)
     }
 
     pub fn backend(&self) -> AudioBackend {
@@ -200,6 +338,34 @@ impl AudioCapture {
 
     pub fn receiver(&self) -> &Receiver<Vec<u8>> {
         &self.rx
+    }
+
+    /// Build a human-readable error message when the audio capture subprocess exits unexpectedly.
+    pub fn describe_exit_error(&mut self) -> String {
+        let status_desc = match self.child.try_wait() {
+            Ok(Some(status)) => format!(" ({status})"),
+            _ => String::new(),
+        };
+        // Give stderr reader a tiny slice to flush any trailing error line.
+        thread::sleep(Duration::from_millis(20));
+        let stderr_text = self
+            .stderr_buf
+            .lock()
+            .ok()
+            .map(|s| s.trim().replace('\n', " "))
+            .unwrap_or_default();
+
+        if stderr_text.is_empty() {
+            format!(
+                "{} stopped unexpectedly{status_desc}. Check your microphone / audio service.",
+                self.backend.display_name()
+            )
+        } else {
+            format!(
+                "{} failed{status_desc}: {stderr_text}",
+                self.backend.display_name()
+            )
+        }
     }
 
     /// Gracefully stop recording (`SIGTERM`) and drain any remaining buffered tail
@@ -247,6 +413,9 @@ impl AudioCapture {
         if let Some(handle) = self.reader.take() {
             let _ = handle.join();
         }
+        if let Some(handle) = self.stderr_reader.take() {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -283,10 +452,16 @@ mod tests {
 
     #[test]
     fn backend_args_include_expected_16khz_mono_s16_flags() {
-        let pw = AudioBackend::PipeWire.build_args(None);
+        let pw = AudioBackend::PipeWire.build_args_for(None, true);
         assert_eq!(
             pw,
             vec!["--raw", "--rate", "16000", "--channels", "1", "--format", "s16", "-"]
+        );
+
+        let pw_legacy = AudioBackend::PipeWire.build_args_for(None, false);
+        assert_eq!(
+            pw_legacy,
+            vec!["--rate", "16000", "--channels", "1", "--format", "s16", "-"]
         );
 
         let pw_dev = AudioBackend::PipeWire.build_args(Some("alsa_input.usb"));

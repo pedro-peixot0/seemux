@@ -995,6 +995,12 @@ paned.sidebar-locked > separator {{
     border-radius: {rad_6};
 }}
 
+.voice-transcript-label--error {{
+    color: {status_error};
+    border-color: alpha({status_error}, 0.65);
+    background-color: alpha({status_error}, 0.10);
+}}
+
 .voice-bar button.voice-bar-btn {{
     min-width: {sz_20};
     min-height: {sz_20};
@@ -1077,7 +1083,7 @@ paned.sidebar-locked > separator {{
     border-color: {accent};
 }}
 
-.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn) {{
+.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn):not(.settings-tab-btn):not(.settings-close-btn) {{
     background-image: none;
     background-color: {surface_active};
     color: {text_primary};
@@ -1085,8 +1091,118 @@ paned.sidebar-locked > separator {{
     box-shadow: none;
 }}
 
-.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn):hover {{
+.overlay-card button:not(.suggested-action):not(.destructive-action):not(.voice-link-btn):not(.settings-tab-btn):not(.settings-close-btn):hover {{
     background-color: {surface_hover};
+}}
+
+/* Sidebar bottom Settings footer */
+
+.sidebar-footer {{
+    padding: {pad_4} {pad_6} {pad_6};
+    border-top: 1px solid {separator};
+}}
+
+button.sidebar-footer-btn {{
+    padding: {pad_6} {pad_8};
+    min-height: {sz_20};
+    border-radius: {rad_6};
+    border: none;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+    transition: color 150ms ease, background-color 150ms ease;
+}}
+
+button.sidebar-footer-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.sidebar-footer-icon {{
+    -gtk-icon-size: {fs_12};
+}}
+
+.sidebar-footer-label {{
+    font-size: {fs_12};
+    font-weight: 500;
+}}
+
+.sidebar-footer-shortcut {{
+    font-size: {fs_10};
+    color: {text_muted};
+}}
+
+.sidebar-settings-dot {{
+    min-width: 7px;
+    min-height: 7px;
+    border-radius: 999px;
+    background-color: {status_needs_input};
+    margin-right: 4px;
+}}
+
+/* Unified tabbed Settings overlay */
+
+.settings-tab-bar {{
+    background-color: {window_bg};
+    border: 1px solid {separator};
+    border-radius: {rad_6};
+    padding: 3px;
+}}
+
+.overlay-card button.settings-tab-btn {{
+    padding: 4px 10px;
+    min-height: 26px;
+    border-radius: {rad_4};
+    border: none;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+    font-size: 12px;
+    font-weight: 600;
+}}
+
+.overlay-card button.settings-tab-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.overlay-card button.settings-tab-btn--active,
+.overlay-card button.settings-tab-btn--active:hover {{
+    background-color: alpha({accent}, 0.22);
+    border: 1px solid alpha({accent}, 0.45);
+    color: {accent};
+}}
+
+.overlay-card button.settings-close-btn {{
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0 4px;
+    border-radius: {rad_4};
+    border: none;
+    background: none;
+    background-image: none;
+    box-shadow: none;
+    color: {text_muted};
+    font-size: 14px;
+}}
+
+.overlay-card button.settings-close-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+}}
+
+.overlay-card spinbutton {{
+    background-color: {window_bg};
+    background-image: none;
+    color: {text_primary};
+    border: 1px solid {separator};
+    border-radius: 6px;
+}}
+
+.overlay-card spinbutton text {{
+    color: {text_primary};
 }}
 {tab_color_rules}
 "#,
@@ -1219,5 +1335,7 @@ mod tests {
         assert!(css.contains(".voice-dot--recording"));
         assert!(css.contains(".voice-transcript-label"));
         assert!(css.contains(".sidebar-header-btn--recording"));
+        assert!(css.contains("button.sidebar-footer-btn"));
+        assert!(css.contains(".settings-tab-btn--active"));
     }
 }

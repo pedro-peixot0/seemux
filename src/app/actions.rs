@@ -434,6 +434,7 @@ pub(crate) fn register_terminal_actions(
     notification_store: &Rc<RefCell<NotificationStore>>,
     search_bar: &Rc<super::search_bar::TerminalSearchBar>,
     voice_bar: &Rc<super::voice_bar::VoiceOverlayBar>,
+    on_open_settings: Rc<dyn Fn()>,
 ) {
     // term-find
     let bar = search_bar.clone();
@@ -451,11 +452,11 @@ pub(crate) fn register_terminal_actions(
     });
     window.add_action(&action);
 
-    // voice-settings (open Gemini Live voice settings dialog)
-    let vbar = voice_bar.clone();
-    let action = gio::SimpleAction::new("voice-settings", None);
+    // open-settings (open unified Settings dialog)
+    let open_settings = on_open_settings;
+    let action = gio::SimpleAction::new("open-settings", None);
     action.connect_activate(move |_, _| {
-        vbar.open_settings(false);
+        open_settings();
     });
     window.add_action(&action);
 
@@ -747,7 +748,7 @@ pub(crate) fn setup_terminal_context_menu(stack: &Stack) {
 
         let voice_section = gio::Menu::new();
         voice_section.append(Some("Voice Dictation"), Some("win.term-voice"));
-        voice_section.append(Some("Voice Settings\u{2026}"), Some("win.voice-settings"));
+        voice_section.append(Some("Settings\u{2026}"), Some("win.open-settings"));
         menu.append_section(None, &voice_section);
 
         let split_section = gio::Menu::new();

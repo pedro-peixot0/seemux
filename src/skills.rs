@@ -11,8 +11,6 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::config::AgentSkillsStatus;
-
 /// Canonical skill markdown embedded directly from the Claude plugin directory
 /// (single source of truth).
 pub const SKILL_CONTENT: &str = include_str!("../plugins/seemux-hooks/skills/seemux/SKILL.md");
@@ -117,16 +115,6 @@ pub struct TargetStatus {
     pub up_to_date: bool,
 }
 
-/// Whether the GUI should automatically show the opt-in skills dialog on startup.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StartupPrompt {
-    None,
-    /// First-time offer (covers both fresh installs and existing users upgrading).
-    OfferInstall,
-    /// User previously opted in, and at least one installed copy is older than `SKILL_CONTENT`.
-    OfferUpdate,
-}
-
 fn resolve_home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
@@ -225,32 +213,10 @@ pub fn inspect_targets_in(
         .collect()
 }
 
-/// Decide whether the GUI should show the transparent opt-in dialog on startup.
-pub fn evaluate_startup_prompt(
-    status: AgentSkillsStatus,
-    targets: &[TargetStatus],
-) -> StartupPrompt {
-    match status {
-        AgentSkillsStatus::Declined => StartupPrompt::None,
-        AgentSkillsStatus::Unasked => {
-            let has_detected_uninstalled = targets
-                .iter()
-                .any(|t| t.agent_detected && !(t.installed && t.up_to_date));
-            if has_detected_uninstalled {
-                StartupPrompt::OfferInstall
-            } else {
-                StartupPrompt::None
-            }
-        }
-        AgentSkillsStatus::Installed => {
-            let has_outdated = targets.iter().any(|t| t.installed && !t.up_to_date);
-            if has_outdated {
-                StartupPrompt::OfferUpdate
-            } else {
-                StartupPrompt::None
-            }
-        }
-    }
+/// Returns `true` when at least one already-installed skill copy is older than `SKILL_CONTENT`
+/// so the sidebar Settings button can surface a subtle update badge dot.
+pub fn has_outdated_installed_skills(targets: &[TargetStatus]) -> bool {
+    targets.iter().any(|t| t.installed && !t.up_to_date)
 }
 
 /// Write `SKILL_CONTENT` atomically to a single target's global skill path.
@@ -387,54 +353,24 @@ mod tests {
     }
 
     #[test]
-    fn startup_prompt_respects_consent_and_upgrade_state() {
+    fn outdated_installed_skills_detection_triggers_only_when_installed_and_stale() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let xdg = home.join(".config");
         fs::create_dir_all(home.join(".claude")).unwrap();
 
+        // Detected agent with no skill installed -> no badge
         let detected = inspect_targets_in(&home, &xdg, None, None, &[]);
+        assert!(!has_outdated_installed_skills(&detected));
 
-        // Fresh install or upgrade from older seemux (Unasked) with detected agent -> offer install
-        assert_eq!(
-            evaluate_startup_prompt(AgentSkillsStatus::Unasked, &detected),
-            StartupPrompt::OfferInstall,
-        );
-
-        // Explicitly declined -> never prompt
-        assert_eq!(
-            evaluate_startup_prompt(AgentSkillsStatus::Declined, &detected),
-            StartupPrompt::None,
-        );
-
-        // Installed & current -> no prompt
+        // Installed & current -> no badge
         install_target_in(AgentSkillTarget::ClaudeCode, &home, &xdg, None).unwrap();
         let current = inspect_targets_in(&home, &xdg, None, None, &[]);
-        assert_eq!(
-            evaluate_startup_prompt(AgentSkillsStatus::Installed, &current),
-            StartupPrompt::None,
-        );
+        assert!(!has_outdated_installed_skills(&current));
 
-        // Installed & outdated -> offer update
+        // Installed & outdated -> badge triggers
         fs::write(home.join(".claude/skills/seemux/SKILL.md"), "old skill").unwrap();
         let outdated = inspect_targets_in(&home, &xdg, None, None, &[]);
-        assert_eq!(
-            evaluate_startup_prompt(AgentSkillsStatus::Installed, &outdated),
-            StartupPrompt::OfferUpdate,
-        );
-    }
-
-    #[test]
-    fn startup_prompt_silent_when_no_agents_detected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home");
-        let xdg = home.join(".config");
-        fs::create_dir_all(&home).unwrap();
-
-        let none = inspect_targets_in(&home, &xdg, None, None, &[]);
-        assert_eq!(
-            evaluate_startup_prompt(AgentSkillsStatus::Unasked, &none),
-            StartupPrompt::None,
-        );
+        assert!(has_outdated_installed_skills(&outdated));
     }
 }

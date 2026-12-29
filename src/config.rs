@@ -100,6 +100,9 @@ pub const DEFAULT_VOICE_POST_PROCESS_MODEL: &str = "gemini-3.5-flash-lite";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoiceConfig {
+    /// Enable or disable voice dictation UI & shortcut (`Ctrl+Shift+M`).
+    #[serde(default = "default_voice_enabled")]
+    pub enabled: bool,
     /// Gemini Live transcription model ID (default: `"gemini-transcribe-live-1"`).
     pub model: String,
     /// Transcription mode: `"smart"` (default) or `"verbatim"`.
@@ -126,11 +129,13 @@ pub struct VoiceConfig {
     pub post_process_prompt: Option<String>,
 }
 
+fn default_voice_enabled() -> bool { true }
 fn default_auto_project_vocabulary() -> bool { true }
 
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
+            enabled: default_voice_enabled(),
             model: DEFAULT_VOICE_MODEL.to_string(),
             mode: VoiceTranscriptionMode::default(),
             language_codes: Vec::new(),
@@ -491,6 +496,7 @@ mod tests {
             agent_skills_version: Some("1.0.0".to_string()),
             editor: Some("code".to_string()),
             voice: VoiceConfig {
+                enabled: false,
                 model: "gemini-transcribe-live-1".to_string(),
                 mode: VoiceTranscriptionMode::Verbatim,
                 language_codes: vec!["pt-BR".to_string(), "en-US".to_string()],
@@ -525,6 +531,7 @@ mod tests {
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Installed);
         assert_eq!(parsed.agent_skills_version.as_deref(), Some("1.0.0"));
         assert_eq!(parsed.editor.as_deref(), Some("code"));
+        assert!(!parsed.voice.enabled);
         assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Verbatim);
         assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
         assert_eq!(parsed.voice.custom_vocabulary, vec!["seemux", "GTK4"]);

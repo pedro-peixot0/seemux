@@ -54,7 +54,9 @@ pub struct Sidebar {
     // Sidebar collapse state
     header_row: GtkBox,
     voice_btn: Button,
-    agent_skills_btn: Button,
+    settings_footer: GtkBox,
+    settings_btn: Button,
+    settings_badge_dot: GtkBox,
     collapsed: Rc<Cell<bool>>,
     collapsed_bar: CollapsedBar,
     pub(crate) expanded_width: Cell<i32>,
@@ -113,7 +115,7 @@ impl Sidebar {
         container.add_css_class("sidebar");
         container.set_width_request(EXPANDED_MIN_WIDTH);
 
-        // Header row: "Sessions" label + AI Agent Skills button (hidden when collapsed)
+        // Header row: "Sessions" label + quick Voice Dictation button (hidden when collapsed or voice disabled)
         let header_row = GtkBox::new(Orientation::Horizontal, 4);
         header_row.add_css_class("sidebar-header-row");
 
@@ -125,20 +127,13 @@ impl Sidebar {
         let voice_btn = Button::from_icon_name("seemux-mic-symbolic");
         voice_btn.add_css_class("sidebar-header-btn");
         voice_btn.set_tooltip_text(Some(
-            "Voice Dictation (Ctrl+Shift+M) — Right-click for settings",
+            "Voice Dictation (Ctrl+Shift+M) — Right-click for Voice Settings",
         ));
         voice_btn.set_valign(gtk4::Align::Center);
         voice_btn.set_can_focus(false);
 
-        let agent_skills_btn = Button::from_icon_name("seemux-agent-symbolic");
-        agent_skills_btn.add_css_class("sidebar-header-btn");
-        agent_skills_btn.set_tooltip_text(Some("AI Agent Integration Skill\u{2026}"));
-        agent_skills_btn.set_valign(gtk4::Align::Center);
-        agent_skills_btn.set_can_focus(false);
-
         header_row.append(&sessions_header);
         header_row.append(&voice_btn);
-        header_row.append(&agent_skills_btn);
 
         let scroll = ScrolledWindow::new();
         scroll.set_vexpand(true);
@@ -236,9 +231,44 @@ impl Sidebar {
             });
         }
 
+        // Bottom Settings footer (General, Voice Dictation, AI Agents & Skills)
+        let settings_footer = GtkBox::new(Orientation::Horizontal, 0);
+        settings_footer.add_css_class("sidebar-footer");
+
+        let settings_row = GtkBox::new(Orientation::Horizontal, 6);
+        let settings_icon = gtk4::Image::from_icon_name("seemux-settings-symbolic");
+        settings_icon.add_css_class("sidebar-footer-icon");
+        let settings_label = Label::new(Some("Settings"));
+        settings_label.add_css_class("sidebar-footer-label");
+        settings_label.set_xalign(0.0);
+        settings_label.set_hexpand(true);
+
+        let settings_badge_dot = GtkBox::new(Orientation::Horizontal, 0);
+        settings_badge_dot.add_css_class("sidebar-settings-dot");
+        settings_badge_dot.set_valign(gtk4::Align::Center);
+        settings_badge_dot.set_visible(false);
+
+        let settings_shortcut = Label::new(Some("Ctrl+,"));
+        settings_shortcut.add_css_class("sidebar-footer-shortcut");
+
+        settings_row.append(&settings_icon);
+        settings_row.append(&settings_label);
+        settings_row.append(&settings_badge_dot);
+        settings_row.append(&settings_shortcut);
+
+        let settings_btn = Button::new();
+        settings_btn.set_child(Some(&settings_row));
+        settings_btn.add_css_class("sidebar-footer-btn");
+        settings_btn.set_hexpand(true);
+        settings_btn.set_can_focus(false);
+        settings_btn.set_tooltip_text(Some("Settings (Ctrl+,) — General, Voice & AI Agents"));
+
+        settings_footer.append(&settings_btn);
+
         container.append(&header_row);
         container.append(&scroll);
         container.append(&update_banner);
+        container.append(&settings_footer);
         container.append(&collapsed_bar.container);
 
         #[allow(clippy::type_complexity)]
@@ -264,7 +294,9 @@ impl Sidebar {
             on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
             voice_btn,
-            agent_skills_btn,
+            settings_footer,
+            settings_btn,
+            settings_badge_dot,
             collapsed: collapsed.clone(),
             collapsed_bar,
             expanded_width: Cell::new(0), // set by wire_sidebar_collapse
@@ -381,12 +413,14 @@ impl Sidebar {
             self.header_row.set_visible(false);
             self.scroll.set_visible(false);
             self.update_banner.set_visible(false);
+            self.settings_footer.set_visible(false);
             self.collapsed_bar.container.set_visible(true);
             self.container.set_width_request(COLLAPSED_WIDTH);
         } else {
             self.header_row.set_visible(true);
             self.scroll.set_visible(true);
             self.update_banner.set_visible(self.update_banner_active.get());
+            self.settings_footer.set_visible(true);
             self.collapsed_bar.container.set_visible(false);
             self.container.set_width_request(EXPANDED_MIN_WIDTH);
         }
@@ -1164,8 +1198,18 @@ impl Sidebar {
         self.new_group_btn.connect_clicked(move |_| f());
     }
 
-    pub fn connect_agent_skills<F: Fn() + 'static>(&self, f: F) {
-        self.agent_skills_btn.connect_clicked(move |_| f());
+    pub fn connect_settings<F: Fn() + 'static>(&self, f: F) {
+        self.settings_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn set_settings_badge(&self, visible: bool, tooltip: Option<&str>) {
+        self.settings_badge_dot.set_visible(visible);
+        let tip = tooltip.unwrap_or("Settings (Ctrl+,) — General, Voice & AI Agents");
+        self.settings_btn.set_tooltip_text(Some(tip));
+    }
+
+    pub fn set_voice_enabled(&self, enabled: bool) {
+        self.voice_btn.set_visible(enabled);
     }
 
     pub fn connect_voice_dictation<F: Fn() + 'static>(&self, f: F) {

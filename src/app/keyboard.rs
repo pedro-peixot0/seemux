@@ -66,6 +66,10 @@ fn is_voice_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && shift && !alt && matches!(key, Key::M | Key::m)
 }
 
+fn is_settings_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && !shift && !alt && key == Key::comma
+}
+
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn setup_keyboard_shortcuts(
     window: &ApplicationWindow,
@@ -76,6 +80,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     search_bar: &Rc<TerminalSearchBar>,
     voice_bar: &Rc<VoiceOverlayBar>,
     on_new_tab: Rc<dyn Fn()>,
+    on_open_settings: Rc<dyn Fn()>,
     extra_handler: Option<Rc<dyn Fn(Key, bool, bool) -> Option<glib::Propagation>>>,
 ) {
     let key_controller = EventControllerKey::new();
@@ -120,6 +125,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || (ctrl && shift && !alt && key == Key::R);
         let is_find = is_find_shortcut(key, ctrl, shift, alt);
         let is_voice = is_voice_shortcut(key, ctrl, shift, alt);
+        let is_settings = is_settings_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
         let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::T | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
@@ -128,6 +134,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || is_rename_tab
             || is_find
             || is_voice
+            || is_settings
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -178,6 +185,11 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         if is_voice {
             voice_bar_for_keys.toggle();
+            return glib::Propagation::Stop;
+        }
+
+        if is_settings {
+            on_open_settings();
             return glib::Propagation::Stop;
         }
 
@@ -519,5 +531,13 @@ mod tests {
         assert!(!is_voice_shortcut(Key::m, true, false, false));
         assert!(!is_voice_shortcut(Key::M, true, false, false));
         assert!(!is_voice_shortcut(Key::M, true, true, true));
+    }
+
+    #[test]
+    fn settings_shortcut_matches_ctrl_comma_only() {
+        assert!(is_settings_shortcut(Key::comma, true, false, false));
+        assert!(!is_settings_shortcut(Key::comma, false, false, false));
+        assert!(!is_settings_shortcut(Key::comma, true, true, false));
+        assert!(!is_settings_shortcut(Key::comma, true, false, true));
     }
 }
