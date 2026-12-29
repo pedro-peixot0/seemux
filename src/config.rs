@@ -103,6 +103,9 @@ pub struct VoiceConfig {
     /// Enable or disable voice dictation UI & shortcut (`Ctrl+Shift+M`).
     #[serde(default = "default_voice_enabled")]
     pub enabled: bool,
+    /// Show the discreet floating microphone button in the bottom-right corner of terminal panes.
+    #[serde(default = "default_show_floating_button")]
+    pub show_floating_button: bool,
     /// Gemini Live transcription model ID (default: `"gemini-transcribe-live-1"`).
     pub model: String,
     /// Transcription mode: `"smart"` (default) or `"verbatim"`.
@@ -130,12 +133,14 @@ pub struct VoiceConfig {
 }
 
 fn default_voice_enabled() -> bool { true }
+fn default_show_floating_button() -> bool { true }
 fn default_auto_project_vocabulary() -> bool { true }
 
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
             enabled: default_voice_enabled(),
+            show_floating_button: default_show_floating_button(),
             model: DEFAULT_VOICE_MODEL.to_string(),
             mode: VoiceTranscriptionMode::default(),
             language_codes: Vec::new(),
@@ -497,6 +502,7 @@ mod tests {
             editor: Some("code".to_string()),
             voice: VoiceConfig {
                 enabled: false,
+                show_floating_button: false,
                 model: "gemini-transcribe-live-1".to_string(),
                 mode: VoiceTranscriptionMode::Verbatim,
                 language_codes: vec!["pt-BR".to_string(), "en-US".to_string()],
@@ -911,5 +917,16 @@ mod tests {
         let json = serde_json::to_string(&state).unwrap();
         let restored: SessionState = serde_json::from_str(&json).unwrap();
         assert_eq!(restored.viewport_layout, state.viewport_layout);
+    }
+
+    #[test]
+    fn voice_config_show_floating_button_defaults_true_and_parses() {
+        let legacy: Config = toml::from_str("[voice]\nenabled = true\n").unwrap();
+        assert!(legacy.voice.enabled);
+        assert!(legacy.voice.show_floating_button);
+
+        let hidden: Config =
+            toml::from_str("[voice]\nenabled = true\nshow_floating_button = false\n").unwrap();
+        assert!(!hidden.voice.show_floating_button);
     }
 }

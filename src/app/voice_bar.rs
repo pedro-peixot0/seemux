@@ -23,6 +23,53 @@ use crate::terminal::VteTerminal;
 use crate::voice::{self, SessionRequest, VoiceEvent, VoiceSessionHandle};
 
 const POLL_INTERVAL_MS: u64 = 50;
+const VOICE_BAR_MIN_WIDTH: f64 = 300.0;
+const VOICE_BAR_MAX_WIDTH: f64 = 440.0;
+const VOICE_BAR_MARGIN: f64 = 12.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VoiceBarPlacement {
+    margin_start: i32,
+    margin_bottom: i32,
+    width: i32,
+}
+
+/// Compute `(margin_start, margin_bottom, width)` inside `terminal_overlay` so the
+/// voice bar anchors to the bottom-center of `pane_rect` without overflowing window
+/// edges or distorting `GtkPaned` split dividers.
+fn compute_voice_bar_placement(
+    overlay_w: f64,
+    overlay_h: f64,
+    pane_rect: Option<(f64, f64, f64, f64)>,
+) -> Option<VoiceBarPlacement> {
+    if overlay_w <= 0.0 || overlay_h <= 0.0 {
+        return None;
+    }
+
+    let max_allowed = (overlay_w - VOICE_BAR_MARGIN * 2.0).max(160.0);
+    let min_w = VOICE_BAR_MIN_WIDTH.min(max_allowed);
+    let max_w = VOICE_BAR_MAX_WIDTH.min(max_allowed).max(min_w);
+
+    let (px, py, pw, ph) = pane_rect
+        .filter(|(_, _, w, h)| *w > 0.0 && *h > 0.0)
+        .unwrap_or((0.0, 0.0, overlay_w, overlay_h));
+
+    let width = (pw - VOICE_BAR_MARGIN * 2.0).clamp(min_w, max_w);
+    let raw_x = px + (pw - width) / 2.0;
+    let max_x = (overlay_w - width - VOICE_BAR_MARGIN).max(VOICE_BAR_MARGIN);
+    let margin_start = raw_x.clamp(VOICE_BAR_MARGIN, max_x);
+
+    let pane_bottom = (py + ph).clamp(0.0, overlay_h);
+    let raw_bottom = overlay_h - pane_bottom + VOICE_BAR_MARGIN;
+    let max_bottom = (overlay_h - VOICE_BAR_MARGIN).max(VOICE_BAR_MARGIN);
+    let margin_bottom = raw_bottom.clamp(VOICE_BAR_MARGIN, max_bottom);
+
+    Some(VoiceBarPlacement {
+        margin_start: margin_start.round() as i32,
+        margin_bottom: margin_bottom.round() as i32,
+        width: width.round() as i32,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VoiceUiState {
@@ -80,7 +127,9 @@ pub(crate) struct VoiceOverlayBar {
     started_at: Rc<Cell<Option<Instant>>>,
     session: Rc<RefCell<Option<VoiceSessionHandle>>>,
     target_terminal: Rc<RefCell<Option<Rc<VteTerminal>>>>,
+    last_placement: Cell<Option<VoiceBarPlacement>>,
 
+    terminal_overlay: Overlay,
     dialog_overlay: Overlay,
     app_state: Rc<AppState>,
     manager: Rc<RefCell<SessionManager>>,
@@ -184,6 +233,8 @@ impl VoiceOverlayBar {
             started_at: Rc::new(Cell::new(None)),
             session: Rc::new(RefCell::new(None)),
             target_terminal: Rc::new(RefCell::new(None)),
+            last_placement: Cell::new(None),
+            terminal_overlay: terminal_overlay.clone(),
             dialog_overlay: dialog_overlay.clone(),
             app_state,
             manager,
@@ -200,7 +251,10 @@ impl VoiceOverlayBar {
             if let Some(bar) = bar_done.upgrade() {
                 match bar.state.get() {
                     VoiceUiState::Connecting | VoiceUiState::Listening => bar.stop_and_paste(),
-                    VoiceUiState::Error => bar.start_recording(),
+                    VoiceUiState::Error => {
+                        let prev = bar.target_terminal.borrow().clone();
+                        bar.start_recording_for(prev);
+                    }
                     _ => {}
                 }
             }
@@ -265,14 +319,24 @@ impl VoiceOverlayBar {
         false
     }
 
-    /// Toggle voice dictation: start if idle/error, stop & paste if recording.
+    /// Toggle voice dictation targeting the currently focused terminal.
     pub(crate) fn toggle(self: &Rc<Self>) {
         match self.state.get() {
-            VoiceUiState::Idle | VoiceUiState::Error => self.start_recording(),
+            VoiceUiState::Idle | VoiceUiState::Error => self.start_recording_for(None),
             VoiceUiState::Connecting | VoiceUiState::Listening => self.stop_and_paste(),
             VoiceUiState::Finalizing | VoiceUiState::PostProcessing => {
                 // Already finalizing — ignore duplicate toggle so we don't drop the transcript.
             }
+        }
+    }
+
+    /// Toggle voice dictation explicitly targeting a specific terminal pane
+    /// (invoked by clicking that pane's floating mic button).
+    pub(crate) fn toggle_for_terminal(self: &Rc<Self>, target: Rc<VteTerminal>) {
+        match self.state.get() {
+            VoiceUiState::Idle | VoiceUiState::Error => self.start_recording_for(Some(target)),
+            VoiceUiState::Connecting | VoiceUiState::Listening => self.stop_and_paste(),
+            VoiceUiState::Finalizing | VoiceUiState::PostProcessing => {}
         }
     }
 
@@ -282,7 +346,7 @@ impl VoiceOverlayBar {
             let weak = Rc::downgrade(self);
             Some(Box::new(move || {
                 if let Some(bar) = weak.upgrade() {
-                    bar.start_recording();
+                    bar.start_recording_for(None);
                 }
             }))
         } else {
@@ -299,7 +363,55 @@ impl VoiceOverlayBar {
         );
     }
 
-    fn start_recording(self: &Rc<Self>) {
+    fn clear_target_recording_indicator(&self) {
+        if let Some(ref vt) = *self.target_terminal.borrow() {
+            vt.set_voice_recording(false);
+        }
+    }
+
+    /// Position `self.container` over the bottom-center of `self.target_terminal`
+    /// inside `self.terminal_overlay`, adapting width for narrow split panes.
+    fn reposition_for_target(&self) {
+        let ov_w = self.terminal_overlay.width() as f64;
+        let ov_h = self.terminal_overlay.height() as f64;
+
+        let pane_rect = self
+            .target_terminal
+            .borrow()
+            .as_ref()
+            .and_then(|vt| vt.widget().compute_bounds(&self.terminal_overlay))
+            .map(|r| {
+                (
+                    r.x() as f64,
+                    r.y() as f64,
+                    r.width() as f64,
+                    r.height() as f64,
+                )
+            });
+
+        if let Some(placement) = compute_voice_bar_placement(ov_w, ov_h, pane_rect) {
+            if self.last_placement.get() == Some(placement) {
+                return;
+            }
+            self.last_placement.set(Some(placement));
+            self.container.set_halign(Align::Start);
+            self.container.set_valign(Align::End);
+            self.container.set_margin_start(placement.margin_start);
+            self.container.set_margin_end(0);
+            self.container.set_margin_bottom(placement.margin_bottom);
+            self.container.set_width_request(placement.width);
+        } else if self.last_placement.get().is_some() {
+            self.last_placement.set(None);
+            self.container.set_halign(Align::Center);
+            self.container.set_valign(Align::End);
+            self.container.set_margin_start(16);
+            self.container.set_margin_end(16);
+            self.container.set_margin_bottom(14);
+            self.container.set_width_request(440);
+        }
+    }
+
+    fn start_recording_for(self: &Rc<Self>, explicit_target: Option<Rc<VteTerminal>>) {
         let voice_cfg = self.app_state.config.borrow().voice.clone();
         if !voice_cfg.enabled {
             self.open_settings(true);
@@ -311,13 +423,19 @@ impl VoiceOverlayBar {
             return;
         };
 
-        let target = self.manager.borrow().active_terminal_vte();
+        self.clear_target_recording_indicator();
+
+        let target = explicit_target.or_else(|| self.manager.borrow().active_terminal_vte());
         let cwd = target
             .as_ref()
             .and_then(|vt| vt.current_directory_uri())
             .and_then(|uri| manager::path_from_file_uri(&uri))
             .map(PathBuf::from);
+        if let Some(ref vt) = target {
+            vt.set_voice_recording(true);
+        }
         *self.target_terminal.borrow_mut() = target;
+        self.last_placement.set(None);
 
         let badge_text = match (voice_cfg.mode, voice_cfg.post_process) {
             (crate::config::VoiceTranscriptionMode::Smart, true) => "SMART + LLM",
@@ -349,8 +467,8 @@ impl VoiceOverlayBar {
         self.timer_label.set_visible(true);
         self.done_btn.set_label("Paste");
         self.done_btn.set_sensitive(true);
+        self.reposition_for_target();
         self.container.set_visible(true);
-        self.sidebar.set_voice_recording(true);
 
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(POLL_INTERVAL_MS), move || {
@@ -382,10 +500,11 @@ impl VoiceOverlayBar {
     }
 
     fn close_and_refocus(&self) {
+        self.clear_target_recording_indicator();
         self.state.set(VoiceUiState::Idle);
         self.started_at.set(None);
+        self.last_placement.set(None);
         self.container.set_visible(false);
-        self.sidebar.set_voice_recording(false);
         self.transcript_label
             .remove_css_class("voice-transcript-label--error");
         self.clear_dot_classes();
@@ -401,7 +520,6 @@ impl VoiceOverlayBar {
     fn show_error(&self, msg: &str) {
         self.session.borrow_mut().take();
         self.set_ui_state(VoiceUiState::Error, "Voice error");
-        self.sidebar.set_voice_recording(false);
         self.level_bar.set_visible(false);
         self.timer_label.set_visible(false);
         self.done_btn.set_label("Retry");
@@ -409,9 +527,12 @@ impl VoiceOverlayBar {
         self.transcript_label
             .add_css_class("voice-transcript-label--error");
         self.transcript_label.set_text(msg);
+        self.reposition_for_target();
     }
 
     fn poll_session(&self, gen_id: u64) -> glib::ControlFlow {
+        self.reposition_for_target();
+
         if matches!(
             self.state.get(),
             VoiceUiState::Connecting | VoiceUiState::Listening
@@ -470,6 +591,7 @@ impl VoiceOverlayBar {
                 }
                 VoiceEvent::Done(text) => {
                     self.session.borrow_mut().take();
+                    self.clear_target_recording_indicator();
                     let target = self
                         .target_terminal
                         .borrow_mut()
@@ -478,8 +600,8 @@ impl VoiceOverlayBar {
 
                     self.state.set(VoiceUiState::Idle);
                     self.started_at.set(None);
+                    self.last_placement.set(None);
                     self.container.set_visible(false);
-                    self.sidebar.set_voice_recording(false);
                     self.transcript_label
                         .remove_css_class("voice-transcript-label--error");
                     self.clear_dot_classes();
@@ -557,5 +679,48 @@ mod tests {
         let markup = format_transcript_markup("Check <Vec<T>> & fn", "refatorar `a & b`");
         assert!(markup.contains("&lt;Vec&lt;T&gt;&gt; &amp; fn"));
         assert!(markup.contains("<i><span alpha=\"72%\">refatorar `a &amp; b`</span></i>"));
+    }
+
+    #[test]
+    fn placement_centers_single_pane_at_bottom() {
+        let p = compute_voice_bar_placement(1200.0, 800.0, Some((0.0, 0.0, 1200.0, 800.0)))
+            .expect("valid placement");
+        assert_eq!(p.width, 440);
+        assert_eq!(p.margin_start, 380);
+        assert_eq!(p.margin_bottom, 12);
+    }
+
+    #[test]
+    fn placement_anchors_to_top_left_quadrant_in_2x2_split() {
+        let p = compute_voice_bar_placement(1200.0, 800.0, Some((0.0, 26.0, 600.0, 374.0)))
+            .expect("valid placement");
+        assert_eq!(p.width, 440);
+        assert_eq!(p.margin_start, 80);
+        assert_eq!(p.margin_bottom, 412);
+    }
+
+    #[test]
+    fn placement_anchors_to_bottom_right_quadrant_in_2x2_split() {
+        let p = compute_voice_bar_placement(1200.0, 800.0, Some((600.0, 426.0, 600.0, 374.0)))
+            .expect("valid placement");
+        assert_eq!(p.width, 440);
+        assert_eq!(p.margin_start, 680);
+        assert_eq!(p.margin_bottom, 12);
+    }
+
+    #[test]
+    fn placement_clamps_narrow_rightmost_pane_inside_overlay() {
+        let p = compute_voice_bar_placement(1200.0, 800.0, Some((950.0, 26.0, 250.0, 774.0)))
+            .expect("valid placement");
+        assert_eq!(p.width, 300);
+        // Must not overflow right edge: margin_start + width + 12 <= 1200
+        assert_eq!(p.margin_start, 888);
+        assert_eq!(p.margin_bottom, 12);
+    }
+
+    #[test]
+    fn placement_returns_none_when_overlay_unallocated() {
+        assert_eq!(compute_voice_bar_placement(0.0, 800.0, None), None);
+        assert_eq!(compute_voice_bar_placement(800.0, 0.0, None), None);
     }
 }

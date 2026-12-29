@@ -501,11 +501,17 @@ pub(crate) fn show_settings_overlay(
     ));
     post_process_check.set_active(cfg_snapshot.voice.post_process);
 
+    let floating_btn_check = CheckButton::with_label(
+        "Show floating mic button inside terminal panes (bottom-right)",
+    );
+    floating_btn_check.set_active(cfg_snapshot.voice.show_floating_button);
+
     voice_opts_box.append(&smart_radio);
     voice_opts_box.append(&verbatim_radio);
     voice_opts_box.append(&lang_row);
     voice_opts_box.append(&auto_vocab_check);
     voice_opts_box.append(&post_process_check);
+    voice_opts_box.append(&floating_btn_check);
 
     voice_page.append(&voice_top_row);
     voice_page.append(&audio_row);
@@ -736,6 +742,7 @@ pub(crate) fn show_settings_overlay(
         let lang_save = lang_entry.clone();
         let vocab_save = auto_vocab_check.clone();
         let pp_save = post_process_check.clone();
+        let floating_btn_save = floating_btn_check.clone();
 
         // AI Agents widgets
         let auto_trust_save = auto_trust_check.clone();
@@ -813,6 +820,7 @@ pub(crate) fn show_settings_overlay(
 
                 // Voice
                 cfg.voice.enabled = voice_en_save.is_active();
+                cfg.voice.show_floating_button = floating_btn_save.is_active();
                 cfg.voice.mode = if smart_save.is_active() {
                     VoiceTranscriptionMode::Smart
                 } else {

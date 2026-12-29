@@ -232,7 +232,6 @@ impl AppState {
 
         for win in self.live_windows() {
             win.sidebar.set_configured_editor(cfg.editor.clone());
-            win.sidebar.set_voice_enabled(cfg.voice.enabled);
         }
 
         if cfg.agent_teams_shim {

@@ -154,8 +154,11 @@ fn logical_line_bounds(
 }
 
 pub struct VteTerminal {
-    container: gtk4::Box,
+    overlay: gtk4::Overlay,
     terminal: Terminal,
+    voice_btn: gtk4::Button,
+    voice_btn_allowed: Cell<bool>,
+    voice_recording: Cell<bool>,
     spawned: Cell<bool>,
     shell_pid: Rc<Cell<Option<u32>>>,
     is_running: Rc<Cell<bool>>,
@@ -196,17 +199,64 @@ impl VteTerminal {
             terminal.vadjustment().as_ref(),
         );
 
-        let container = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        container.set_margin_start(2);
-        container.set_margin_end(2);
+        let content_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        content_box.set_margin_start(2);
+        content_box.set_margin_end(2);
         terminal.set_hexpand(true);
         terminal.set_vexpand(true);
-        container.append(&terminal);
-        container.append(&scrollbar);
+        content_box.append(&terminal);
+        content_box.append(&scrollbar);
+
+        let overlay = gtk4::Overlay::new();
+        overlay.add_css_class("terminal-pane");
+        overlay.set_child(Some(&content_box));
+
+        let voice_btn = gtk4::Button::from_icon_name("seemux-mic-symbolic");
+        voice_btn.add_css_class("terminal-voice-btn");
+        voice_btn.set_halign(gtk4::Align::End);
+        voice_btn.set_valign(gtk4::Align::End);
+        voice_btn.set_margin_end(18);
+        voice_btn.set_margin_bottom(10);
+        voice_btn.set_can_focus(false);
+        voice_btn.set_cursor_from_name(Some("pointer"));
+        voice_btn.set_tooltip_text(Some(
+            "Voice Dictation (Ctrl+Shift+M) — Right-click for Voice Settings",
+        ));
+
+        let voice_btn_allowed = config.voice.enabled && config.voice.show_floating_button;
+        voice_btn.set_visible(voice_btn_allowed);
+        overlay.add_overlay(&voice_btn);
+
+        // Track focus and pointer hover on the pane so the floating mic button stays
+        // subtly visible on the focused pane, hidden on unfocused panes, and fades in on hover.
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        let ov_focus_in = overlay.clone();
+        focus_ctrl.connect_enter(move |_| {
+            ov_focus_in.add_css_class("terminal-pane--focused");
+        });
+        let ov_focus_out = overlay.clone();
+        focus_ctrl.connect_leave(move |_| {
+            ov_focus_out.remove_css_class("terminal-pane--focused");
+        });
+        terminal.add_controller(focus_ctrl);
+
+        let motion_ctrl = gtk4::EventControllerMotion::new();
+        let ov_hover_in = overlay.clone();
+        motion_ctrl.connect_enter(move |_, _, _| {
+            ov_hover_in.add_css_class("terminal-pane--hovered");
+        });
+        let ov_hover_out = overlay.clone();
+        motion_ctrl.connect_leave(move |_| {
+            ov_hover_out.remove_css_class("terminal-pane--hovered");
+        });
+        overlay.add_controller(motion_ctrl);
 
         Self {
-            container,
+            overlay,
             terminal,
+            voice_btn,
+            voice_btn_allowed: Cell::new(voice_btn_allowed),
+            voice_recording: Cell::new(false),
             spawned: Cell::new(false),
             shell_pid: Rc::new(Cell::new(None)),
             is_running: Rc::new(Cell::new(false)),
@@ -281,13 +331,56 @@ impl VteTerminal {
         self.terminal.set_font_scale(scale);
     }
 
-    /// Re-apply color scheme and font description live without restarting the shell.
+    /// Re-apply color scheme, font description, and floating voice button visibility live.
     pub fn apply_appearance(&self, config: &Config) {
         let scheme = theme::get_scheme(&config.color_scheme);
         Self::apply_colors(&self.terminal, scheme);
         let font = pango::FontDescription::from_string(&config.font_description());
         self.terminal.set_font(Some(&font));
         self.terminal.set_font_scale(config.zoom);
+
+        self.voice_btn_allowed
+            .set(config.voice.enabled && config.voice.show_floating_button);
+        self.sync_voice_btn_visibility();
+    }
+
+    /// Toggle active voice-dictation visual state on this pane.
+    ///
+    /// While recording, the pane displays a subtle recording outline and hides
+    /// the corner mic button so it never overlaps the floating `VoiceOverlayBar`.
+    pub fn set_voice_recording(&self, recording: bool) {
+        self.voice_recording.set(recording);
+        if recording {
+            self.overlay.add_css_class("terminal-pane--recording");
+        } else {
+            self.overlay.remove_css_class("terminal-pane--recording");
+        }
+        self.sync_voice_btn_visibility();
+    }
+
+    fn sync_voice_btn_visibility(&self) {
+        self.voice_btn
+            .set_visible(self.voice_btn_allowed.get() && !self.voice_recording.get());
+    }
+
+    /// Wire left-click on the pane's floating mic button.
+    pub fn connect_voice_clicked(&self, cb: impl Fn() + 'static) {
+        self.voice_btn.connect_clicked(move |_| cb());
+    }
+
+    /// Wire right-click on the pane's floating mic button (opens Voice Settings)
+    /// while claiming the gesture so the terminal context menu does not pop up.
+    pub fn connect_voice_settings(&self, cb: impl Fn() + 'static) {
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(3);
+        gesture.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+        });
+        gesture.connect_released(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            cb();
+        });
+        self.voice_btn.add_controller(gesture);
     }
 
     pub fn feed_child(&self, data: &[u8]) {
@@ -605,7 +698,7 @@ impl VteTerminal {
     }
 
     pub fn widget(&self) -> &gtk4::Widget {
-        self.container.upcast_ref()
+        self.overlay.upcast_ref()
     }
 
     pub fn spawn_shell(&self, working_directory: Option<&str>, extra_env: &[(&str, &str)]) {

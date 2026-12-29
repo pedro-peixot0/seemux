@@ -53,7 +53,6 @@ pub struct Sidebar {
 
     // Sidebar collapse state
     header_row: GtkBox,
-    voice_btn: Button,
     settings_footer: GtkBox,
     settings_btn: Button,
     settings_badge_dot: GtkBox,
@@ -115,7 +114,7 @@ impl Sidebar {
         container.add_css_class("sidebar");
         container.set_width_request(EXPANDED_MIN_WIDTH);
 
-        // Header row: "Sessions" label + quick Voice Dictation button (hidden when collapsed or voice disabled)
+        // Header row: "Sessions" section label (hidden when collapsed)
         let header_row = GtkBox::new(Orientation::Horizontal, 4);
         header_row.add_css_class("sidebar-header-row");
 
@@ -124,16 +123,7 @@ impl Sidebar {
         sessions_header.set_xalign(0.0);
         sessions_header.set_hexpand(true);
 
-        let voice_btn = Button::from_icon_name("seemux-mic-symbolic");
-        voice_btn.add_css_class("sidebar-header-btn");
-        voice_btn.set_tooltip_text(Some(
-            "Voice Dictation (Ctrl+Shift+M) — Right-click for Voice Settings",
-        ));
-        voice_btn.set_valign(gtk4::Align::Center);
-        voice_btn.set_can_focus(false);
-
         header_row.append(&sessions_header);
-        header_row.append(&voice_btn);
 
         let scroll = ScrolledWindow::new();
         scroll.set_vexpand(true);
@@ -293,7 +283,6 @@ impl Sidebar {
             on_tab_moved,
             on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
-            voice_btn,
             settings_footer,
             settings_btn,
             settings_badge_dot,
@@ -1206,32 +1195,6 @@ impl Sidebar {
         self.settings_badge_dot.set_visible(visible);
         let tip = tooltip.unwrap_or("Settings (Ctrl+,) — General, Voice & AI Agents");
         self.settings_btn.set_tooltip_text(Some(tip));
-    }
-
-    pub fn set_voice_enabled(&self, enabled: bool) {
-        self.voice_btn.set_visible(enabled);
-    }
-
-    pub fn connect_voice_dictation<F: Fn() + 'static>(&self, f: F) {
-        self.voice_btn.connect_clicked(move |_| f());
-    }
-
-    pub fn connect_voice_settings<F: Fn() + 'static>(&self, f: F) {
-        let gesture = gtk4::GestureClick::new();
-        gesture.set_button(3);
-        gesture.connect_released(move |g, _, _, _| {
-            g.set_state(gtk4::EventSequenceState::Claimed);
-            f();
-        });
-        self.voice_btn.add_controller(gesture);
-    }
-
-    pub fn set_voice_recording(&self, recording: bool) {
-        if recording {
-            self.voice_btn.add_css_class("sidebar-header-btn--recording");
-        } else {
-            self.voice_btn.remove_css_class("sidebar-header-btn--recording");
-        }
     }
 
     pub fn add_group(

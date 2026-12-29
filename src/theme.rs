@@ -152,6 +152,7 @@ pub fn generate_css(s: &ColorScheme, zoom: f64) -> String {
 
     let sz_16 = scale_int_px(16.0, zoom);
     let sz_20 = scale_int_px(20.0, zoom);
+    let sz_28 = scale_int_px(28.0, zoom);
 
     let rad_4 = scale_int_px(4.0, zoom);
     let rad_6 = scale_int_px(6.0, zoom);
@@ -914,16 +915,47 @@ paned.sidebar-locked > separator {{
     background-color: alpha({accent}, 0.14);
 }}
 
-/* Floating voice dictation overlay */
+/* Floating voice dictation button & overlay */
 
-.sidebar-header-btn--recording {{
-    color: {status_error};
-    background-color: alpha({status_error}, 0.16);
+.terminal-pane--recording {{
+    outline: 2px solid alpha({status_error}, 0.72);
+    outline-offset: -2px;
 }}
 
-.sidebar-header-btn--recording:hover {{
-    color: {status_error};
-    background-color: alpha({status_error}, 0.24);
+button.terminal-voice-btn {{
+    min-width: {sz_28};
+    min-height: {sz_28};
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid alpha({separator}, 0.85);
+    background-color: alpha({sidebar_bg}, 0.82);
+    background-image: none;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.30);
+    color: {text_secondary};
+    -gtk-icon-size: {fs_13};
+    opacity: 0;
+    transition: opacity 150ms ease, color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+}}
+
+.terminal-pane--focused button.terminal-voice-btn {{
+    opacity: 0.42;
+}}
+
+.terminal-pane--hovered button.terminal-voice-btn {{
+    opacity: 0.72;
+}}
+
+.terminal-pane button.terminal-voice-btn:hover {{
+    opacity: 1;
+    color: {accent};
+    border-color: alpha({accent}, 0.65);
+    background-color: {sidebar_bg};
+}}
+
+.terminal-pane button.terminal-voice-btn:active {{
+    opacity: 1;
+    color: {text_primary};
+    background-color: alpha({accent}, 0.22);
 }}
 
 .voice-bar {{
@@ -1334,7 +1366,10 @@ mod tests {
         assert!(css.contains(".voice-bar"));
         assert!(css.contains(".voice-dot--recording"));
         assert!(css.contains(".voice-transcript-label"));
-        assert!(css.contains(".sidebar-header-btn--recording"));
+        assert!(css.contains("button.terminal-voice-btn"));
+        assert!(css.contains(".terminal-pane--focused button.terminal-voice-btn"));
+        assert!(css.contains(".terminal-pane--hovered button.terminal-voice-btn"));
+        assert!(css.contains(".terminal-pane--recording"));
         assert!(css.contains("button.sidebar-footer-btn"));
         assert!(css.contains(".settings-tab-btn--active"));
     }

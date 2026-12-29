@@ -49,7 +49,6 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     };
     let sidebar = Rc::new(Sidebar::new(scheme));
     sidebar.set_configured_editor(config.borrow().editor.clone());
-    sidebar.set_voice_enabled(config.borrow().voice.enabled);
     settings_dialog::refresh_settings_badge(&sidebar, &config.borrow());
 
     let stack = Stack::new();
@@ -142,8 +141,8 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     sidebar.connect_new_group(move || create_group_btn());
 
-    // Wire sidebar Voice button + bottom Settings footer button
-    wire_voice_buttons(&sidebar, &voice_bar);
+    // Wire per-pane floating Voice button + bottom Settings footer button
+    wire_pane_voice_actions(&manager, &voice_bar);
     let open_settings_btn = open_settings.clone();
     sidebar.connect_settings(move || open_settings_btn());
 
@@ -350,7 +349,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     let create_group_btn = create_group.clone();
     dropdown.sidebar.connect_new_group(move || create_group_btn());
-    wire_voice_buttons(&dropdown.sidebar, &voice_bar);
+    wire_pane_voice_actions(&dropdown.manager, &voice_bar);
     let open_settings_btn = open_settings.clone();
     dropdown.sidebar.connect_settings(move || open_settings_btn());
 
@@ -509,16 +508,21 @@ fn make_open_settings_action(
     })
 }
 
-/// Wire the sidebar header microphone button: left-click toggles voice dictation,
-/// right-click opens Settings directly on the Voice tab.
-fn wire_voice_buttons(sidebar: &Rc<Sidebar>, voice_bar: &Rc<voice_bar::VoiceOverlayBar>) {
+/// Wire per-pane floating microphone buttons: left-click focuses that pane and toggles
+/// voice dictation targeting it; right-click opens Settings directly on the Voice tab.
+fn wire_pane_voice_actions(
+    manager: &Rc<RefCell<SessionManager>>,
+    voice_bar: &Rc<voice_bar::VoiceOverlayBar>,
+) {
     let vbar_click = voice_bar.clone();
-    sidebar.connect_voice_dictation(move || {
-        vbar_click.toggle();
-    });
+    manager
+        .borrow_mut()
+        .set_on_pane_voice_trigger(move |target| {
+            vbar_click.toggle_for_terminal(target);
+        });
 
     let vbar_settings = voice_bar.clone();
-    sidebar.connect_voice_settings(move || {
+    manager.borrow_mut().set_on_pane_voice_settings(move || {
         vbar_settings.open_settings(false);
     });
 }
