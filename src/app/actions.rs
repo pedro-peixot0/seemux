@@ -278,6 +278,7 @@ pub(crate) fn register_tab_actions(
             .find_group_name(&group_id)
             .unwrap_or_else(|| "Group".to_string());
         let current_cmd = sidebar_cmd.group_startup_command(&group_id);
+        let default_cmd = sidebar_cmd.default_startup_command();
         let sidebar = sidebar_cmd.clone();
         let gid = group_id.clone();
         let p = persistence_cmd.clone();
@@ -287,6 +288,7 @@ pub(crate) fn register_tab_actions(
             &mgr_cmd,
             &group_name,
             current_cmd.as_deref(),
+            default_cmd.as_deref(),
             move |new_cmd| {
                 sidebar.set_group_startup_command(&gid, new_cmd.as_deref());
                 p.mark_dirty();

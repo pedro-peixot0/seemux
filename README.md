@@ -343,6 +343,9 @@ claude_aliases = ["claude"]        # Binary aliases recognized as Claude Code
 auto_trust_resumed_claude_dirs = true # Ensure resumed Claude dirs have hasTrustDialogAccepted in ~/.claude.json
 agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Teams
 # editor = "code"                  # Optional editor for "Open in Editor" (auto-detected from $PATH when unset)
+# default_startup_command = "claude" # Optional default command for new tabs (override/disable per group; never affects restored sessions)
+notification_sound_enabled = false # Play a notification sound on incoming seemux notifications
+notification_sound = "chime"       # Sound preset: "chime", "ping", "pop", "bell", or "double"
 # worktree_base_dir = "~/.local/share/seemux/worktrees"
 
 # Optional per-provider launch command overrides for session resume (empty by default)
@@ -355,7 +358,7 @@ agent_teams_shim = false           # Deploy seemux-tmux-shim for Claude Agent Te
 enabled = true                     # Enable/disable Voice Dictation button & Ctrl+Shift+M
 model = "gemini-transcribe-live-1" # Gemini Live streaming STT model
 mode = "smart"                     # "smart" (disfluency/self-correction cleanup) or "verbatim"
-# language_codes = ["pt-BR", "en-US"] # Empty = auto-detect + multilingual code-switching
+language_codes = ["pt-BR", "en-US"] # Selectable in Settings -> Voice (empty = auto-detect all)
 # custom_vocabulary = ["seemux"]   # Extra terms merged with auto-detected project terms
 auto_project_vocabulary = true     # Extract branch, filenames & dependencies from active CWD
 # audio_device = ""                # Optional PipeWire target / Pulse source / ALSA device

@@ -110,8 +110,8 @@ pub struct VoiceConfig {
     pub model: String,
     /// Transcription mode: `"smart"` (default) or `"verbatim"`.
     pub mode: VoiceTranscriptionMode,
-    /// Optional BCP-47 language hints (e.g. `["pt-BR", "en-US"]`). Empty = auto-detect + code-switching.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// BCP-47 language hints (default: `["pt-BR", "en-US"]`). Empty = auto-detect all languages.
+    #[serde(default = "default_voice_language_codes")]
     pub language_codes: Vec<String>,
     /// Extra domain terms always included in `customVocabulary` (up to 1,000 total with project terms).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +134,9 @@ pub struct VoiceConfig {
 
 fn default_voice_enabled() -> bool { true }
 fn default_show_floating_button() -> bool { true }
+fn default_voice_language_codes() -> Vec<String> {
+    vec!["pt-BR".to_string(), "en-US".to_string()]
+}
 fn default_auto_project_vocabulary() -> bool { true }
 
 impl Default for VoiceConfig {
@@ -143,7 +146,7 @@ impl Default for VoiceConfig {
             show_floating_button: default_show_floating_button(),
             model: DEFAULT_VOICE_MODEL.to_string(),
             mode: VoiceTranscriptionMode::default(),
-            language_codes: Vec::new(),
+            language_codes: default_voice_language_codes(),
             custom_vocabulary: Vec::new(),
             auto_project_vocabulary: default_auto_project_vocabulary(),
             audio_device: None,
@@ -207,9 +210,44 @@ pub struct Config {
     /// graphical editors are auto-detected from `$PATH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
+    /// Optional global default startup command fed into newly created interactive shells
+    /// (e.g. `"claude"`, `"opencode"`). Never affects restored sessions, and individual
+    /// groups can override it with a custom command or explicitly disable it (`Some("")`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_startup_command: Option<String>,
+    /// Play a notification sound when a seemux notification arrives (disabled by default).
+    #[serde(default)]
+    pub notification_sound_enabled: bool,
+    /// Built-in notification sound preset ID (`"chime"`, `"ping"`, `"pop"`, `"bell"`, `"double"`).
+    #[serde(default = "default_notification_sound")]
+    pub notification_sound: String,
     /// Streaming voice-to-text dictation settings (`[voice]`).
     #[serde(default)]
     pub voice: VoiceConfig,
+}
+
+/// Resolve the effective startup command for a new tab in a group:
+/// - `group_override == Some("")` (or whitespace) → explicitly disabled (`None`, plain shell)
+/// - `group_override == Some(cmd)` → custom per-group command (`Some(cmd)`)
+/// - `group_override == None` → inherit `global_default` (if non-empty)
+pub fn resolve_startup_command(
+    group_override: Option<&str>,
+    global_default: Option<&str>,
+) -> Option<String> {
+    match group_override {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => global_default
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    }
 }
 
 fn default_tray_enabled() -> bool { true }
@@ -219,6 +257,7 @@ fn default_browser_zoom() -> f32 { 1.5 }
 fn default_zoom() -> f64 { DEFAULT_ZOOM }
 fn default_check_for_updates() -> bool { true }
 fn default_auto_trust_resumed_claude_dirs() -> bool { true }
+fn default_notification_sound() -> String { "chime".to_string() }
 
 impl Default for Config {
     fn default() -> Self {
@@ -247,6 +286,9 @@ impl Default for Config {
             agent_skills_status: AgentSkillsStatus::default(),
             agent_skills_version: None,
             editor: None,
+            default_startup_command: None,
+            notification_sound_enabled: false,
+            notification_sound: default_notification_sound(),
             voice: VoiceConfig::default(),
         }
     }
@@ -500,6 +542,9 @@ mod tests {
             agent_skills_status: AgentSkillsStatus::Installed,
             agent_skills_version: Some("1.0.0".to_string()),
             editor: Some("code".to_string()),
+            default_startup_command: Some("claude".to_string()),
+            notification_sound_enabled: true,
+            notification_sound: "bell".to_string(),
             voice: VoiceConfig {
                 enabled: false,
                 show_floating_button: false,
@@ -537,6 +582,9 @@ mod tests {
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Installed);
         assert_eq!(parsed.agent_skills_version.as_deref(), Some("1.0.0"));
         assert_eq!(parsed.editor.as_deref(), Some("code"));
+        assert_eq!(parsed.default_startup_command.as_deref(), Some("claude"));
+        assert!(parsed.notification_sound_enabled);
+        assert_eq!(parsed.notification_sound, "bell");
         assert!(!parsed.voice.enabled);
         assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Verbatim);
         assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
@@ -554,7 +602,11 @@ mod tests {
         assert_eq!(parsed.agent_skills_status, AgentSkillsStatus::Unasked);
         assert_eq!(parsed.agent_skills_version, None);
         assert_eq!(parsed.editor, None);
+        assert_eq!(parsed.default_startup_command, None);
+        assert!(!parsed.notification_sound_enabled);
+        assert_eq!(parsed.notification_sound, "chime");
         assert_eq!(parsed.voice, VoiceConfig::default());
+        assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
         assert_eq!(parsed.voice.model, DEFAULT_VOICE_MODEL);
         assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Smart);
         assert!(parsed.voice.auto_project_vocabulary);
@@ -928,5 +980,44 @@ mod tests {
         let hidden: Config =
             toml::from_str("[voice]\nenabled = true\nshow_floating_button = false\n").unwrap();
         assert!(!hidden.voice.show_floating_button);
+    }
+
+    #[test]
+    fn resolve_startup_command_handles_inherit_override_and_disable() {
+        // No global default
+        assert_eq!(resolve_startup_command(None, None), None);
+        assert_eq!(resolve_startup_command(Some(""), None), None);
+        assert_eq!(
+            resolve_startup_command(Some("  opencode  "), None),
+            Some("opencode".to_string())
+        );
+
+        // Global default set
+        assert_eq!(
+            resolve_startup_command(None, Some("claude")),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            resolve_startup_command(Some("opencode"), Some("claude")),
+            Some("opencode".to_string())
+        );
+        // Explicitly disabled on group overrides global default to plain shell
+        assert_eq!(resolve_startup_command(Some(""), Some("claude")), None);
+        assert_eq!(resolve_startup_command(Some("   "), Some("claude")), None);
+        // Whitespace-only global default behaves like unset
+        assert_eq!(resolve_startup_command(None, Some("   ")), None);
+    }
+
+    #[test]
+    fn default_startup_command_roundtrips_in_toml() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.default_startup_command, None);
+        let serialized_none = toml::to_string_pretty(&cfg).unwrap();
+        assert!(!serialized_none.contains("default_startup_command"));
+
+        cfg.default_startup_command = Some("claude".to_string());
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let parsed: Config = toml::from_str(&serialized).unwrap();
+        assert_eq!(parsed.default_startup_command.as_deref(), Some("claude"));
     }
 }

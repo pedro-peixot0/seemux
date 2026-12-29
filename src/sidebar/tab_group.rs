@@ -134,6 +134,7 @@ pub struct TabGroupWidget {
     working_dir: Rc<RefCell<Option<String>>>,
     worktree_mode: Rc<Cell<bool>>,
     startup_command: Rc<RefCell<Option<String>>>,
+    default_startup_command: Rc<RefCell<Option<String>>>,
     configured_editor: Rc<RefCell<Option<String>>>,
     context_menu: gio::Menu,
     #[allow(clippy::type_complexity)]
@@ -263,6 +264,7 @@ impl TabGroupWidget {
             working_dir: Rc::new(RefCell::new(None)),
             worktree_mode: Rc::new(Cell::new(false)),
             startup_command: Rc::new(RefCell::new(None)),
+            default_startup_command: Rc::new(RefCell::new(None)),
             configured_editor: Rc::new(RefCell::new(None)),
             context_menu: gio::Menu::new(),
             on_toggle,
@@ -299,18 +301,33 @@ impl TabGroupWidget {
     }
 
     pub fn set_startup_command(&self, command: Option<&str>) {
+        let normalized = command.map(|c| c.trim().to_string());
+        *self.startup_command.borrow_mut() = normalized;
+        self.refresh_dir_and_menu();
+    }
+
+    pub fn set_default_startup_command(&self, command: Option<&str>) {
         let normalized = command
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_string);
-        *self.startup_command.borrow_mut() = normalized;
+        *self.default_startup_command.borrow_mut() = normalized;
         self.refresh_dir_and_menu();
+    }
+
+    fn has_effective_startup_command(&self) -> bool {
+        crate::config::resolve_startup_command(
+            self.startup_command.borrow().as_deref(),
+            self.default_startup_command.borrow().as_deref(),
+        )
+        .is_some()
     }
 
     fn refresh_dir_and_menu(&self) {
         let dir = self.working_dir.borrow().clone();
         let wt_mode = self.worktree_mode.get();
-        let startup_cmd = self.startup_command.borrow().clone();
+        let startup_override = self.startup_command.borrow().clone();
+        let global_default = self.default_startup_command.borrow().clone();
 
         let mut tooltip_parts: Vec<String> = Vec::new();
         match dir {
@@ -331,8 +348,20 @@ impl TabGroupWidget {
             }
         }
 
-        if let Some(cmd) = startup_cmd {
-            tooltip_parts.push(format!("Startup command: {cmd}"));
+        match startup_override.as_deref() {
+            Some(cmd) if !cmd.is_empty() => {
+                tooltip_parts.push(format!("Startup command: {cmd}"));
+            }
+            Some(_) => {
+                if global_default.is_some() {
+                    tooltip_parts.push("Startup command: Disabled (plain shell)".to_string());
+                }
+            }
+            None => {
+                if let Some(ref def) = global_default {
+                    tooltip_parts.push(format!("Startup command: {def} (default)"));
+                }
+            }
         }
 
         if tooltip_parts.is_empty() {
@@ -350,7 +379,7 @@ impl TabGroupWidget {
             &self.group_id,
             self.working_dir.borrow().is_some(),
             self.worktree_mode.get(),
-            self.startup_command.borrow().is_some(),
+            self.has_effective_startup_command(),
             self.configured_editor.borrow().as_deref(),
         );
     }
@@ -526,18 +555,24 @@ impl TabGroupWidget {
         let working_dir = self.working_dir.clone();
         let worktree_mode = self.worktree_mode.clone();
         let startup_command = self.startup_command.clone();
+        let default_startup_command = self.default_startup_command.clone();
         let cfg_editor = configured_editor;
 
         let gesture = GestureClick::new();
         gesture.set_button(3);
         gesture.connect_released(move |gesture, _n_press, x, y| {
             gesture.set_state(gtk4::EventSequenceState::Claimed);
+            let has_startup = crate::config::resolve_startup_command(
+                startup_command.borrow().as_deref(),
+                default_startup_command.borrow().as_deref(),
+            )
+            .is_some();
             populate_group_context_menu(
                 &menu,
                 &gid,
                 working_dir.borrow().is_some(),
                 worktree_mode.get(),
-                startup_command.borrow().is_some(),
+                has_startup,
                 cfg_editor.borrow().as_deref(),
             );
             popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));

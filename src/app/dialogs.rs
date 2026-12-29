@@ -281,6 +281,7 @@ fn show_entry_overlay<F: Fn(String) + 'static>(
 pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<String>) + 'static>(
     overlay: &Overlay,
     manager: &Rc<RefCell<SessionManager>>,
+    default_startup_cmd: Option<&str>,
     on_create: F,
 ) {
     use gtk4::{Box as GtkBox, Button, CheckButton, Entry, Label};
@@ -309,11 +310,30 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<
         &error_label,
     );
 
+    let default_cmd_clean = default_startup_cmd
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
     let cmd_label = Label::new(Some("Startup command for new tabs (optional):"));
     cmd_label.set_xalign(0.0);
 
     let cmd_entry = Entry::new();
-    cmd_entry.set_placeholder_text(Some("e.g. claude, opencode, npm run dev"));
+    if let Some(def) = default_cmd_clean {
+        cmd_entry.set_placeholder_text(Some(&format!("Inherit default ({def})")));
+    } else {
+        cmd_entry.set_placeholder_text(Some("e.g. claude, opencode, npm run dev"));
+    }
+
+    let disable_default_check = if default_cmd_clean.is_some() {
+        let chk = CheckButton::with_label("Disable default startup command (plain shell)");
+        let entry_ref = cmd_entry.clone();
+        chk.connect_toggled(move |c| {
+            entry_ref.set_sensitive(!c.is_active());
+        });
+        Some(chk)
+    } else {
+        None
+    };
 
     let worktree_check = CheckButton::with_label("Create a Git worktree for each new tab");
     worktree_check.set_sensitive(false);
@@ -343,6 +363,9 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<
     card.append(&dir_row);
     card.append(&cmd_label);
     card.append(&cmd_entry);
+    if let Some(ref chk) = disable_default_check {
+        card.append(chk);
+    }
     card.append(&worktree_check);
     card.append(&error_label);
     card.append(&btn_box);
@@ -363,6 +386,7 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<
         let name_entry = name_entry.clone();
         let dir_entry = dir_entry.clone();
         let cmd_entry = cmd_entry.clone();
+        let disable_check = disable_default_check.clone();
         let worktree_check = worktree_check.clone();
         let error_label = error_label.clone();
         let on_create = Rc::new(on_create);
@@ -386,7 +410,9 @@ pub(crate) fn show_new_group_overlay<F: Fn(String, Option<String>, bool, Option<
                 }
             };
 
-            let startup_cmd = {
+            let startup_cmd = if disable_check.as_ref().is_some_and(|c| c.is_active()) {
+                Some(String::new())
+            } else {
                 let raw = cmd_entry.text();
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
@@ -424,28 +450,135 @@ pub(crate) fn show_set_group_startup_cmd_overlay<F: Fn(Option<String>) + 'static
     overlay: &Overlay,
     manager: &Rc<RefCell<SessionManager>>,
     group_name: &str,
-    current_cmd: Option<&str>,
+    current_override: Option<&str>,
+    default_startup_cmd: Option<&str>,
     on_save: F,
 ) {
-    let label = format!("Startup command for new tabs in '{group_name}' (empty to clear):");
-    show_entry_overlay_inner(
-        overlay,
-        manager,
-        &label,
-        current_cmd,
-        Some("e.g. claude, opencode, npm run dev"),
-        "Save",
-        true,
-        move |raw| {
-            let trimmed = raw.trim();
-            let normalized = if trimmed.is_empty() {
-                None
+    let default_clean = default_startup_cmd
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let Some(def) = default_clean else {
+        let prefill = current_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let label = format!("Startup command for new tabs in '{group_name}' (empty to clear):");
+        show_entry_overlay_inner(
+            overlay,
+            manager,
+            &label,
+            prefill,
+            Some("e.g. claude, opencode, npm run dev"),
+            "Save",
+            true,
+            move |raw| {
+                let trimmed = raw.trim();
+                let normalized = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                };
+                on_save(normalized);
+            },
+        );
+        return;
+    };
+
+    use gtk4::{Box as GtkBox, Button, CheckButton, Entry, Label};
+
+    let card = create_overlay_card();
+    card.set_width_request(420);
+
+    let title = Label::new(Some(&format!("Startup command for '{group_name}':")));
+    title.set_xalign(0.0);
+
+    let is_explicitly_disabled = matches!(current_override, Some(s) if s.trim().is_empty());
+
+    let entry = Entry::new();
+    entry.set_placeholder_text(Some(&format!("Leave empty to inherit default ({def})")));
+    if let Some(cmd) = current_override.map(str::trim).filter(|s| !s.is_empty()) {
+        entry.set_text(cmd);
+    }
+    entry.set_sensitive(!is_explicitly_disabled);
+
+    let disable_check = CheckButton::with_label("Disable startup command for this group (plain shell)");
+    disable_check.set_active(is_explicitly_disabled);
+    let entry_toggle = entry.clone();
+    disable_check.connect_toggled(move |c| {
+        entry_toggle.set_sensitive(!c.is_active());
+    });
+
+    let hint = Label::new(Some(&format!(
+        "Global default: `{def}` (configured in Settings \u{2192} General). Never affects restored sessions."
+    )));
+    hint.add_css_class("overlay-muted");
+    hint.set_xalign(0.0);
+    hint.set_wrap(true);
+    hint.set_natural_wrap_mode(gtk4::NaturalWrapMode::Word);
+    hint.set_max_width_chars(50);
+
+    let btn_box = GtkBox::new(Orientation::Horizontal, 8);
+    btn_box.set_halign(gtk4::Align::End);
+
+    let cancel_btn = Button::with_label("Cancel");
+    let save_btn = Button::with_label("Save");
+    save_btn.add_css_class("suggested-action");
+
+    btn_box.append(&cancel_btn);
+    btn_box.append(&save_btn);
+
+    card.append(&title);
+    card.append(&entry);
+    card.append(&disable_check);
+    card.append(&hint);
+    card.append(&btn_box);
+
+    overlay.add_overlay(&card);
+
+    let overlay_cancel = overlay.clone();
+    let card_cancel = card.clone();
+    let mgr_cancel = manager.clone();
+    cancel_btn.connect_clicked(move |_| {
+        overlay_cancel.remove_overlay(&card_cancel);
+        super::refocus_terminal(&mgr_cancel);
+    });
+
+    let submit = {
+        let overlay = overlay.clone();
+        let card = card.clone();
+        let entry = entry.clone();
+        let disable_check = disable_check.clone();
+        let on_save = Rc::new(on_save);
+        let mgr = manager.clone();
+
+        move || {
+            let result = if disable_check.is_active() {
+                Some(String::new())
             } else {
-                Some(trimmed.to_string())
+                let raw = entry.text();
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
             };
-            on_save(normalized);
-        },
-    );
+            overlay.remove_overlay(&card);
+            on_save(result);
+            super::refocus_terminal(&mgr);
+        }
+    };
+
+    let submit_click = submit.clone();
+    save_btn.connect_clicked(move |_| submit_click());
+    entry.connect_activate(move |_| submit());
+
+    attach_escape_dismiss(&card, overlay, manager);
+    if is_explicitly_disabled {
+        save_btn.grab_focus();
+    } else {
+        entry.grab_focus();
+    }
 }
 
 pub(crate) fn show_set_group_dir_overlay<F: Fn(Option<String>) + 'static>(

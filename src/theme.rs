@@ -636,6 +636,10 @@ window.dropdown-window {{
     padding: 16px;
 }}
 
+.overlay-card > label:not(.overlay-muted):not(.overlay-error):not(.overlay-hint):not(.overlay-warning) {{
+    color: {text_primary};
+}}
+
 .overlay-error {{
     color: {status_error};
     font-size: 12px;
@@ -1234,6 +1238,74 @@ button.sidebar-footer-btn:hover {{
 }}
 
 .overlay-card spinbutton text {{
+    color: {text_primary};
+}}
+
+.overlay-card menubutton > button,
+.overlay-card dropdown > button {{
+    background-color: {window_bg};
+    background-image: none;
+    color: {text_primary};
+    border: 1px solid {separator};
+    border-radius: 6px;
+    padding: 4px 10px;
+    box-shadow: none;
+}}
+
+.overlay-card menubutton > button:hover,
+.overlay-card dropdown > button:hover {{
+    background-color: {surface_hover};
+    border-color: alpha({accent}, 0.6);
+}}
+
+.overlay-card menubutton > button:disabled,
+.overlay-card dropdown > button:disabled {{
+    opacity: 0.45;
+}}
+
+popover.settings-popover > contents,
+.overlay-card dropdown popover > contents {{
+    background-color: {sidebar_bg};
+    border: 1px solid {separator};
+    border-radius: 8px;
+    padding: 8px;
+    color: {text_primary};
+}}
+
+popover.settings-popover checkbutton,
+popover.settings-popover checkbutton label {{
+    color: {text_primary};
+    font-size: 12px;
+}}
+
+popover.settings-popover button {{
+    background-image: none;
+    background-color: {surface_active};
+    color: {text_primary};
+    border: 1px solid {separator};
+    box-shadow: none;
+    padding: 2px 8px;
+    font-size: 11px;
+}}
+
+popover.settings-popover button:hover {{
+    background-color: {surface_hover};
+}}
+
+.overlay-card dropdown popover listview {{
+    background-color: {sidebar_bg};
+    color: {text_primary};
+}}
+
+.overlay-card dropdown popover listview row {{
+    padding: 4px 8px;
+    border-radius: 4px;
+    color: {text_primary};
+}}
+
+.overlay-card dropdown popover listview row:hover,
+.overlay-card dropdown popover listview row:selected {{
+    background-color: {surface_hover};
     color: {text_primary};
 }}
 {tab_color_rules}

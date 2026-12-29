@@ -49,6 +49,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     };
     let sidebar = Rc::new(Sidebar::new(scheme));
     sidebar.set_configured_editor(config.borrow().editor.clone());
+    sidebar.set_default_startup_command(config.borrow().default_startup_command.as_deref());
     settings_dialog::refresh_settings_badge(&sidebar, &config.borrow());
 
     let stack = Stack::new();
@@ -101,6 +102,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
     setup_common(
         &window,
+        &config,
         &manager,
         &sidebar,
         &notification_store,
@@ -295,6 +297,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     // Common setup: actions, context menus, notification wiring, DnD, signal handlers
     setup_common(
         dropdown.window(),
+        &state.config,
         &dropdown.manager,
         &dropdown.sidebar,
         &dropdown.notification_store,
@@ -325,6 +328,9 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
             let id = mgr.borrow_mut().create_session(None, None);
             wire_tab_lifecycle(&sid, &mgr, &notif, &id);
             mgr.borrow().spawn_deferred();
+            if let Some(cmd) = sid.effective_group_startup_command(crate::session::DEFAULT_GROUP) {
+                schedule_startup_command(&mgr, &id, cmd);
+            }
         });
     });
 
@@ -626,6 +632,7 @@ fn wire_browser_error_callback(manager: &Rc<RefCell<SessionManager>>, overlay: &
 #[allow(clippy::too_many_arguments)]
 fn setup_common(
     window: &ApplicationWindow,
+    config: &Rc<RefCell<crate::config::Config>>,
     manager: &Rc<RefCell<SessionManager>>,
     sidebar: &Rc<Sidebar>,
     notification_store: &Rc<RefCell<NotificationStore>>,
@@ -649,7 +656,7 @@ fn setup_common(
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 
-    // Wire notification changes to sidebar badge + preview updates + tray
+    // Wire notification changes to sidebar badge + preview updates + tray + optional sound
     let sidebar_for_notif = sidebar.clone();
     let tray = tray_handle.clone();
     notification_store.borrow_mut().set_on_change(move |session_id, count, latest, total| {
@@ -663,6 +670,14 @@ fn setup_common(
         sidebar_for_notif.update_notification_preview(session_id, preview);
 
         tray.update_count(total);
+    });
+
+    let cfg_for_sound = config.clone();
+    notification_store.borrow_mut().set_on_added(move |_| {
+        let cfg = cfg_for_sound.borrow();
+        if cfg.notification_sound_enabled {
+            crate::notifications::sound::play_notification_sound(&cfg.notification_sound);
+        }
     });
 
     // Spawn deferred terminals when a collapsed group is expanded
@@ -855,6 +870,9 @@ fn restore_sessions(
     if saved_state.sessions.is_empty() {
         let first_id = manager.borrow_mut().create_session(None, None);
         wire_tab_lifecycle(sidebar, manager, notification_store, &first_id);
+        if let Some(cmd) = sidebar.effective_group_startup_command(crate::session::DEFAULT_GROUP) {
+            schedule_startup_command(manager, &first_id, cmd);
+        }
     } else {
         let mut restored_ids = Vec::with_capacity(saved_state.sessions.len());
         for saved in &saved_state.sessions {
@@ -903,6 +921,9 @@ fn wire_new_tab_button(
     sidebar.connect_new_tab(move || {
         let id = mgr.borrow_mut().create_session(None, None);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
+        if let Some(cmd) = sid.effective_group_startup_command(crate::session::DEFAULT_GROUP) {
+            schedule_startup_command(&mgr, &id, cmd);
+        }
     });
 }
 
@@ -944,7 +965,7 @@ fn make_new_tab_action(
 
         let id = mgr.borrow_mut().create_session_in_group(None, cwd.as_deref(), &group_id);
         wire_tab_lifecycle(&sidebar, &mgr, &notif, &id);
-        if let Some(cmd) = sidebar.group_startup_command(&group_id) {
+        if let Some(cmd) = sidebar.effective_group_startup_command(&group_id) {
             schedule_startup_command(&mgr, &id, cmd);
         }
     })
@@ -967,11 +988,13 @@ fn make_create_group_action(
         let mgr = mgr.clone();
         let sid = sid.clone();
         let notif = notif.clone();
+        let default_cmd = sid.default_startup_command();
 
         let mgr_for_overlay = mgr.clone();
         dialogs::show_new_group_overlay(
             &overlay,
             &mgr_for_overlay,
+            default_cmd.as_deref(),
             move |name, working_dir, worktree_mode, startup_cmd| {
                 let group_id = create_group_programmatic(
                     &name,
@@ -998,7 +1021,7 @@ fn make_create_group_action(
                         &group_id,
                     );
                     wire_tab_lifecycle(&sid, &mgr, &notif, &first_id);
-                    if let Some(cmd) = startup_cmd {
+                    if let Some(cmd) = sid.effective_group_startup_command(&group_id) {
                         schedule_startup_command(&mgr, &first_id, cmd);
                     }
                 }
@@ -1114,7 +1137,7 @@ pub(crate) fn open_new_worktree_tab(
         }
         let id = mgr.borrow_mut().create_worktree_session(&gid, created);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
-        if let Some(cmd) = sid.group_startup_command(&gid) {
+        if let Some(cmd) = sid.effective_group_startup_command(&gid) {
             schedule_startup_command(&mgr, &id, cmd);
         }
     });
@@ -1164,7 +1187,7 @@ fn register_group(
         let resolved_dir = dialogs::resolve_existing_dir(group_dir.as_deref());
         let id = mgr.borrow_mut().create_session_in_group(None, resolved_dir.as_deref(), &gid);
         wire_tab_lifecycle(&sid, &mgr, &notif, &id);
-        if let Some(cmd) = sid.group_startup_command(&gid) {
+        if let Some(cmd) = sid.effective_group_startup_command(&gid) {
             schedule_startup_command(&mgr, &id, cmd);
         }
     });

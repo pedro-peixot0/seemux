@@ -10,18 +10,68 @@ use std::rc::Rc;
 use gtk4::gdk::Key;
 use gtk4::prelude::*;
 use gtk4::{
-    Align, Box as GtkBox, Button, CheckButton, Entry, EventControllerKey, Label, Orientation,
-    Overlay, PasswordEntry, SpinButton, Stack, StackTransitionType, gio, glib,
+    Align, Box as GtkBox, Button, CheckButton, DropDown, Entry, EventControllerKey, Label,
+    MenuButton, Orientation, Overlay, PasswordEntry, PolicyType, Popover, ScrolledWindow,
+    SpinButton, Stack, StackTransitionType, gio, glib,
 };
 
 use crate::app_state::AppState;
 use crate::config::{AgentSkillsStatus, SocketMode, VoiceTranscriptionMode};
+use crate::notifications::sound;
 use crate::session::manager::SessionManager;
 use crate::sidebar::Sidebar;
 use crate::skills::{self, AgentSkillTarget};
 use crate::voice::{audio, credentials};
 
 const GEMINI_API_KEY_URL: &str = "https://aistudio.google.com/apikey";
+
+/// Supported Gemini Live speech-to-text languages offered in the Voice language picker.
+const VOICE_LANGUAGE_PRESETS: &[(&str, &str)] = &[
+    ("pt-BR", "Portuguese (Brazil)"),
+    ("en-US", "English (US)"),
+    ("en-GB", "English (UK)"),
+    ("es-419", "Spanish (Latin America)"),
+    ("es-ES", "Spanish (Spain)"),
+    ("pt-PT", "Portuguese (Portugal)"),
+    ("fr-FR", "French"),
+    ("de-DE", "German"),
+    ("it-IT", "Italian"),
+    ("nl-NL", "Dutch"),
+    ("ja-JP", "Japanese"),
+    ("ko-KR", "Korean"),
+    ("cmn-Hans-CN", "Chinese (Mandarin)"),
+    ("ru-RU", "Russian"),
+    ("pl-PL", "Polish"),
+    ("tr-TR", "Turkish"),
+    ("hi-IN", "Hindi"),
+];
+
+fn language_display_name(code: &str) -> &str {
+    VOICE_LANGUAGE_PRESETS
+        .iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(code))
+        .map(|(_, label)| *label)
+        .unwrap_or(code)
+}
+
+/// Format the compact summary label displayed on the Voice language dropdown button.
+pub(crate) fn format_selected_languages_label(codes: &[String]) -> String {
+    match codes.len() {
+        0 => "Auto-detect (all languages)".to_string(),
+        1 => format!("{} ({})", language_display_name(&codes[0]), codes[0]),
+        2 => format!(
+            "{}, {}",
+            language_display_name(&codes[0]),
+            language_display_name(&codes[1])
+        ),
+        n => format!(
+            "{}, {} +{} more",
+            language_display_name(&codes[0]),
+            language_display_name(&codes[1]),
+            n - 2
+        ),
+    }
+}
 
 /// Active page inside the unified Settings overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,15 +104,6 @@ pub(crate) fn refresh_settings_badge(sidebar: &Sidebar, config: &crate::config::
     } else {
         sidebar.set_settings_badge(false, None);
     }
-}
-
-/// Parse comma/semicolon-separated BCP-47 language codes (e.g. `"pt-BR, en-US"`).
-pub(crate) fn parse_language_codes(raw: &str) -> Vec<String> {
-    raw.split([',', ';'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 /// Open the unified tabbed Settings overlay (`General`, `Voice`, `AI Agents`).
@@ -203,19 +244,72 @@ pub(crate) fn show_settings_overlay(
     editor_row.append(&editor_label);
     editor_row.append(&editor_entry);
 
+    let startup_cmd_row = GtkBox::new(Orientation::Horizontal, 8);
+    let startup_cmd_label = Label::new(Some("Startup command:"));
+    startup_cmd_label.add_css_class("skills-dialog-section");
+    let startup_cmd_entry = Entry::new();
+    startup_cmd_entry.set_hexpand(true);
+    startup_cmd_entry.set_placeholder_text(Some("None (plain shell) \u{2014} e.g. claude, opencode"));
+    startup_cmd_entry.set_tooltip_text(Some(
+        "Default command run in newly opened tabs (never affects restored sessions; override or disable per group)",
+    ));
+    if let Some(ref cmd) = cfg_snapshot.default_startup_command {
+        startup_cmd_entry.set_text(cmd);
+    }
+    startup_cmd_row.append(&startup_cmd_label);
+    startup_cmd_row.append(&startup_cmd_entry);
+
     let updates_check = CheckButton::with_label("Check for GitHub Releases updates on startup");
     updates_check.set_active(cfg_snapshot.check_for_updates);
 
     let tray_check = CheckButton::with_label("Show system tray icon (applies on restart)");
     tray_check.set_active(cfg_snapshot.tray_enabled);
 
+    let notif_sound_row = GtkBox::new(Orientation::Horizontal, 8);
+    let notif_sound_check = CheckButton::with_label("Notification sound:");
+    notif_sound_check.set_active(cfg_snapshot.notification_sound_enabled);
+
+    let sound_labels: Vec<&str> = sound::SOUND_PRESETS.iter().map(|p| p.label).collect();
+    let notif_sound_dropdown = DropDown::from_strings(&sound_labels);
+    notif_sound_dropdown.set_selected(sound::preset_index(&cfg_snapshot.notification_sound) as u32);
+    notif_sound_dropdown.set_hexpand(true);
+    notif_sound_dropdown.set_sensitive(cfg_snapshot.notification_sound_enabled);
+
+    let notif_sound_preview_btn = Button::with_label("\u{25b6} Test");
+    notif_sound_preview_btn.set_tooltip_text(Some("Preview selected notification sound"));
+    notif_sound_preview_btn.set_sensitive(cfg_snapshot.notification_sound_enabled);
+
+    {
+        let dd = notif_sound_dropdown.clone();
+        let preview = notif_sound_preview_btn.clone();
+        notif_sound_check.connect_toggled(move |chk| {
+            let active = chk.is_active();
+            dd.set_sensitive(active);
+            preview.set_sensitive(active);
+        });
+    }
+    {
+        let dd = notif_sound_dropdown.clone();
+        notif_sound_preview_btn.connect_clicked(move |_| {
+            let idx = dd.selected() as usize;
+            let preset = sound::SOUND_PRESETS.get(idx).unwrap_or(&sound::SOUND_PRESETS[0]);
+            sound::preview_sound(preset.id);
+        });
+    }
+
+    notif_sound_row.append(&notif_sound_check);
+    notif_sound_row.append(&notif_sound_dropdown);
+    notif_sound_row.append(&notif_sound_preview_btn);
+
     behavior_box.append(&behavior_heading);
     behavior_box.append(&editor_row);
+    behavior_box.append(&startup_cmd_row);
+    behavior_box.append(&notif_sound_row);
     behavior_box.append(&updates_check);
     behavior_box.append(&tray_check);
 
     let config_path_note = Label::new(Some(
-        "Preferences are saved to ~/.config/seemux/config.toml. Theme, font, and editor changes apply immediately.",
+        "Preferences are saved to ~/.config/seemux/config.toml. Theme, font, editor, and startup command apply immediately.",
     ));
     config_path_note.add_css_class("overlay-muted");
     config_path_note.set_xalign(0.0);
@@ -481,14 +575,102 @@ pub(crate) fn show_settings_overlay(
     let lang_row = GtkBox::new(Orientation::Horizontal, 8);
     let lang_label = Label::new(Some("Languages:"));
     lang_label.add_css_class("skills-dialog-section");
-    let lang_entry = Entry::new();
-    lang_entry.set_hexpand(true);
-    lang_entry.set_placeholder_text(Some("Auto-detect (or e.g. pt-BR, en-US)"));
-    if !cfg_snapshot.voice.language_codes.is_empty() {
-        lang_entry.set_text(&cfg_snapshot.voice.language_codes.join(", "));
+
+    let lang_menu_btn = MenuButton::new();
+    lang_menu_btn.set_hexpand(true);
+    lang_menu_btn.set_label(&format_selected_languages_label(
+        &cfg_snapshot.voice.language_codes,
+    ));
+    lang_menu_btn.set_tooltip_text(Some(
+        "Select one or more spoken languages (leave all unchecked for automatic detection)",
+    ));
+
+    let lang_popover = Popover::new();
+    lang_popover.set_has_arrow(false);
+    lang_popover.add_css_class("settings-popover");
+    let pop_box = GtkBox::new(Orientation::Vertical, 6);
+    pop_box.set_width_request(280);
+
+    let pop_header = GtkBox::new(Orientation::Horizontal, 8);
+    let pop_title = Label::new(Some("Spoken languages"));
+    pop_title.add_css_class("skills-dialog-section");
+    pop_title.set_xalign(0.0);
+    pop_title.set_hexpand(true);
+    let clear_langs_btn = Button::with_label("Auto-detect");
+    clear_langs_btn.set_tooltip_text(Some("Clear all selections to auto-detect any language"));
+    pop_header.append(&pop_title);
+    pop_header.append(&clear_langs_btn);
+
+    let lang_scroll = ScrolledWindow::new();
+    lang_scroll.set_hscrollbar_policy(PolicyType::Never);
+    lang_scroll.set_vscrollbar_policy(PolicyType::Automatic);
+    lang_scroll.set_min_content_height(210);
+    lang_scroll.set_max_content_height(240);
+
+    let lang_list = GtkBox::new(Orientation::Vertical, 4);
+    let mut lang_checkboxes: Vec<(String, CheckButton)> = Vec::new();
+    for &(code, display_name) in VOICE_LANGUAGE_PRESETS {
+        let chk = CheckButton::with_label(&format!("{display_name} ({code})"));
+        let is_selected = cfg_snapshot
+            .voice
+            .language_codes
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(code));
+        chk.set_active(is_selected);
+        lang_list.append(&chk);
+        lang_checkboxes.push((code.to_string(), chk));
     }
+    // Preserve any custom BCP-47 language code already in config.toml that isn't in presets.
+    for existing in &cfg_snapshot.voice.language_codes {
+        let clean = existing.trim();
+        if !clean.is_empty()
+            && !VOICE_LANGUAGE_PRESETS
+                .iter()
+                .any(|(c, _)| c.eq_ignore_ascii_case(clean))
+        {
+            let chk = CheckButton::with_label(clean);
+            chk.set_active(true);
+            lang_list.append(&chk);
+            lang_checkboxes.push((clean.to_string(), chk));
+        }
+    }
+
+    let lang_checkboxes_rc = Rc::new(lang_checkboxes);
+    {
+        let btn_ref = lang_menu_btn.clone();
+        let boxes_ref = lang_checkboxes_rc.clone();
+        let update_label = Rc::new(move || {
+            let selected: Vec<String> = boxes_ref
+                .iter()
+                .filter(|(_, cb)| cb.is_active())
+                .map(|(code, _)| code.clone())
+                .collect();
+            btn_ref.set_label(&format_selected_languages_label(&selected));
+        });
+
+        for (_, cb) in lang_checkboxes_rc.iter() {
+            let upd = update_label.clone();
+            cb.connect_toggled(move |_| upd());
+        }
+
+        let boxes_clear = lang_checkboxes_rc.clone();
+        let upd_clear = update_label.clone();
+        clear_langs_btn.connect_clicked(move |_| {
+            for (_, cb) in boxes_clear.iter() {
+                cb.set_active(false);
+            }
+            upd_clear();
+        });
+    }
+
+    lang_scroll.set_child(Some(&lang_list));
+    pop_box.append(&pop_header);
+    pop_box.append(&lang_scroll);
+    lang_popover.set_child(Some(&pop_box));
+    lang_menu_btn.set_popover(Some(&lang_popover));
+
     lang_row.append(&lang_label);
-    lang_row.append(&lang_entry);
+    lang_row.append(&lang_menu_btn);
 
     let auto_vocab_check = CheckButton::with_label(
         "Auto-detect project vocabulary (branch, filenames, dependencies)",
@@ -732,6 +914,9 @@ pub(crate) fn show_settings_overlay(
         let font_fam_save = font_family_entry.clone();
         let font_sz_save = font_size_spin.clone();
         let editor_save = editor_entry.clone();
+        let startup_cmd_save = startup_cmd_entry.clone();
+        let notif_sound_en_save = notif_sound_check.clone();
+        let notif_sound_dd_save = notif_sound_dropdown.clone();
         let updates_save = updates_check.clone();
         let tray_save = tray_check.clone();
 
@@ -739,7 +924,7 @@ pub(crate) fn show_settings_overlay(
         let voice_en_save = voice_enabled_check.clone();
         let key_entry_save = key_entry.clone();
         let smart_save = smart_radio.clone();
-        let lang_save = lang_entry.clone();
+        let lang_boxes_save = lang_checkboxes_rc.clone();
         let vocab_save = auto_vocab_check.clone();
         let pp_save = post_process_check.clone();
         let floating_btn_save = floating_btn_check.clone();
@@ -815,6 +1000,14 @@ pub(crate) fn show_settings_overlay(
                 cfg.font_size = font_sz_save.value_as_int().clamp(8, 32) as u32;
                 let ed = editor_save.text().trim().to_string();
                 cfg.editor = if ed.is_empty() { None } else { Some(ed) };
+                let startup = startup_cmd_save.text().trim().to_string();
+                cfg.default_startup_command = if startup.is_empty() { None } else { Some(startup) };
+                cfg.notification_sound_enabled = notif_sound_en_save.is_active();
+                let sound_idx = notif_sound_dd_save.selected() as usize;
+                let sound_preset = sound::SOUND_PRESETS
+                    .get(sound_idx)
+                    .unwrap_or(&sound::SOUND_PRESETS[0]);
+                cfg.notification_sound = sound_preset.id.to_string();
                 cfg.check_for_updates = updates_save.is_active();
                 cfg.tray_enabled = tray_save.is_active();
 
@@ -826,7 +1019,11 @@ pub(crate) fn show_settings_overlay(
                 } else {
                     VoiceTranscriptionMode::Verbatim
                 };
-                cfg.voice.language_codes = parse_language_codes(&lang_save.text());
+                cfg.voice.language_codes = lang_boxes_save
+                    .iter()
+                    .filter(|(_, cb)| cb.is_active())
+                    .map(|(code, _)| code.clone())
+                    .collect();
                 cfg.voice.auto_project_vocabulary = vocab_save.is_active();
                 cfg.voice.post_process = pp_save.is_active();
 
@@ -900,11 +1097,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_language_codes_handles_commas_and_semicolons() {
-        assert_eq!(parse_language_codes(""), Vec::<String>::new());
+    fn format_selected_languages_label_handles_empty_single_pair_and_many() {
         assert_eq!(
-            parse_language_codes("  pt-BR , en-US ; "),
-            vec!["pt-BR", "en-US"]
+            format_selected_languages_label(&[]),
+            "Auto-detect (all languages)"
+        );
+        assert_eq!(
+            format_selected_languages_label(&["pt-BR".to_string()]),
+            "Portuguese (Brazil) (pt-BR)"
+        );
+        assert_eq!(
+            format_selected_languages_label(&["pt-BR".to_string(), "en-US".to_string()]),
+            "Portuguese (Brazil), English (US)"
+        );
+        assert_eq!(
+            format_selected_languages_label(&[
+                "pt-BR".to_string(),
+                "en-US".to_string(),
+                "es-419".to_string(),
+                "fr-FR".to_string(),
+            ]),
+            "Portuguese (Brazil), English (US) +2 more"
         );
     }
 }

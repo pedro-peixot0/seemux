@@ -77,6 +77,8 @@ pub struct Sidebar {
 
     // Optional external editor override from config.toml for context menus
     configured_editor: Rc<RefCell<Option<String>>>,
+    // Optional global default startup command from config.toml
+    default_startup_command: Rc<RefCell<Option<String>>>,
 }
 
 struct GroupEntry {
@@ -299,6 +301,7 @@ impl Sidebar {
             update_banner_active,
             on_update_action,
             configured_editor: Rc::new(RefCell::new(None)),
+            default_startup_command: Rc::new(RefCell::new(None)),
         };
 
         sidebar.setup_header_drop_target(&sessions_header, DEFAULT_GROUP);
@@ -309,6 +312,21 @@ impl Sidebar {
 
     pub fn set_configured_editor(&self, editor: Option<String>) {
         *self.configured_editor.borrow_mut() = editor;
+    }
+
+    pub fn default_startup_command(&self) -> Option<String> {
+        self.default_startup_command.borrow().clone()
+    }
+
+    pub fn set_default_startup_command(&self, command: Option<&str>) {
+        let normalized = command
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        *self.default_startup_command.borrow_mut() = normalized.clone();
+        for gw in self.group_widgets.borrow().values() {
+            gw.set_default_startup_command(normalized.as_deref());
+        }
     }
 
     pub fn set_on_tab_moved<F: Fn(String, String, i32) + 'static>(&self, f: F) {
@@ -1206,6 +1224,7 @@ impl Sidebar {
     ) {
         let group_widget = TabGroupWidget::new(id, name);
         group_widget.set_working_dir(working_dir);
+        group_widget.set_default_startup_command(self.default_startup_command.borrow().as_deref());
         group_widget.setup_context_menu(id, self.configured_editor.clone());
         group_widget.setup_drag_source(self.dragging_group_id.clone());
 
@@ -1530,11 +1549,20 @@ impl Sidebar {
             .and_then(|g| g.startup_command.clone())
     }
 
+    /// Resolve the effective startup command for new tabs in `group_id` (including `DEFAULT_GROUP`),
+    /// combining any per-group override/disable with the global `default_startup_command`.
+    pub fn effective_group_startup_command(&self, group_id: &str) -> Option<String> {
+        let group_override = self.group_startup_command(group_id);
+        let global_default = self.default_startup_command.borrow().clone();
+        crate::config::resolve_startup_command(
+            group_override.as_deref(),
+            global_default.as_deref(),
+        )
+    }
+
     pub fn set_group_startup_command(&self, group_id: &str, command: Option<&str>) {
-        let normalized = command
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .map(str::to_string);
+        // Preserve `Some("")` (explicit per-group disable) vs `None` (inherit global default).
+        let normalized = command.map(|c| c.trim().to_string());
         if let Some(entry) = self.groups.borrow_mut().iter_mut().find(|g| g.id == group_id) {
             entry.startup_command = normalized.clone();
         }

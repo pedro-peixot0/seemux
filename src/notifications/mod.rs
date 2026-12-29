@@ -1,5 +1,6 @@
 pub mod hook_handler;
 pub mod hook_server;
+pub mod sound;
 
 use std::collections::HashMap;
 
@@ -23,6 +24,8 @@ pub struct NotificationStore {
     latest_by_session: HashMap<String, Notification>,
     #[allow(clippy::type_complexity)]
     on_change: Option<Box<dyn Fn(&str, u32, Option<&Notification>, u32)>>,
+    #[allow(clippy::type_complexity)]
+    on_added: Option<Box<dyn Fn(&Notification)>>,
 }
 
 impl NotificationStore {
@@ -31,6 +34,7 @@ impl NotificationStore {
             unread_count_by_session: HashMap::new(),
             latest_by_session: HashMap::new(),
             on_change: None,
+            on_added: None,
         }
     }
 
@@ -38,11 +42,21 @@ impl NotificationStore {
         self.on_change = Some(Box::new(f));
     }
 
+    pub fn set_on_added<F: Fn(&Notification) + 'static>(&mut self, f: F) {
+        self.on_added = Some(Box::new(f));
+    }
+
     pub fn add_notification(&mut self, notification: Notification) {
         let session_id = notification.session_id.clone();
 
         *self.unread_count_by_session.entry(session_id.clone()).or_insert(0) += 1;
         self.latest_by_session.insert(session_id.clone(), notification);
+
+        if let Some(ref on_added) = self.on_added
+            && let Some(latest) = self.latest_by_session.get(&session_id)
+        {
+            on_added(latest);
+        }
 
         self.notify_change(&session_id);
     }

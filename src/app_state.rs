@@ -232,6 +232,8 @@ impl AppState {
 
         for win in self.live_windows() {
             win.sidebar.set_configured_editor(cfg.editor.clone());
+            win.sidebar
+                .set_default_startup_command(cfg.default_startup_command.as_deref());
         }
 
         if cfg.agent_teams_shim {
