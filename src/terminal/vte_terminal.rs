@@ -153,6 +153,28 @@ fn logical_line_bounds(
     (top, bot)
 }
 
+/// Format dropped local file paths (or URIs) for pasting into a terminal:
+/// shell-quotes each non-empty path when needed, joins multiple paths with spaces,
+/// and appends a trailing space so the user can continue typing immediately.
+///
+/// Pure function: no GTK/VTE dependency.
+pub(crate) fn format_dropped_paths(paths: &[String]) -> Option<String> {
+    let quoted: Vec<String> = paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(crate::session::agent_detect::shell_quote_arg)
+        .collect();
+
+    if quoted.is_empty() {
+        return None;
+    }
+
+    let mut out = quoted.join(" ");
+    out.push(' ');
+    Some(out)
+}
+
 pub struct VteTerminal {
     overlay: gtk4::Overlay,
     terminal: Terminal,
@@ -251,6 +273,8 @@ impl VteTerminal {
         });
         overlay.add_controller(motion_ctrl);
 
+        Self::setup_file_drop(&terminal, &overlay);
+
         Self {
             overlay,
             terminal,
@@ -319,6 +343,60 @@ impl VteTerminal {
         });
 
         terminal.add_controller(gesture);
+    }
+
+    fn setup_file_drop(terminal: &Terminal, overlay: &gtk4::Overlay) {
+        let drop_target = gtk4::DropTarget::builder()
+            .actions(gdk::DragAction::COPY)
+            .build();
+        drop_target.set_types(&[gdk::FileList::static_type(), gio::File::static_type()]);
+        drop_target.set_propagation_phase(gtk4::PropagationPhase::Capture);
+
+        let ov_enter = overlay.clone();
+        drop_target.connect_enter(move |_target, _x, _y| {
+            ov_enter.add_css_class("terminal-pane--file-drop");
+            gdk::DragAction::COPY
+        });
+
+        drop_target.connect_motion(|_target, _x, _y| gdk::DragAction::COPY);
+
+        let ov_leave = overlay.clone();
+        drop_target.connect_leave(move |_target| {
+            ov_leave.remove_css_class("terminal-pane--file-drop");
+        });
+
+        let ov_drop = overlay.clone();
+        let term_drop = terminal.clone();
+        drop_target.connect_drop(move |_target, value, _x, _y| {
+            ov_drop.remove_css_class("terminal-pane--file-drop");
+
+            let files: Vec<gio::File> = if let Ok(list) = value.get::<gdk::FileList>() {
+                list.files()
+            } else if let Ok(file) = value.get::<gio::File>() {
+                vec![file]
+            } else {
+                return false;
+            };
+
+            let paths: Vec<String> = files
+                .into_iter()
+                .map(|file| {
+                    file.path()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| file.uri().to_string())
+                })
+                .collect();
+
+            let Some(formatted) = format_dropped_paths(&paths) else {
+                return false;
+            };
+
+            term_drop.grab_focus();
+            term_drop.paste_text(&formatted);
+            true
+        });
+
+        terminal.add_controller(drop_target);
     }
 
     // -- Public API: operations --
@@ -971,5 +1049,24 @@ mod tests {
         let (empty, zero) = trim_trailing_blank_lines("\n  \n\n");
         assert_eq!(empty, "");
         assert_eq!(zero, 0);
+    }
+
+    #[test]
+    fn format_dropped_paths_quotes_spaces_and_joins_multiple_files() {
+        assert_eq!(format_dropped_paths(&[]), None);
+        assert_eq!(format_dropped_paths(&["   ".to_string()]), None);
+
+        assert_eq!(
+            format_dropped_paths(&["/home/pedro/screenshot.png".to_string()]),
+            Some("/home/pedro/screenshot.png ".to_string()),
+        );
+
+        assert_eq!(
+            format_dropped_paths(&[
+                "/home/pedro/My Pictures/shot 1.png".to_string(),
+                "/tmp/it's-a-test.txt".to_string(),
+            ]),
+            Some("'/home/pedro/My Pictures/shot 1.png' '/tmp/it'\\''s-a-test.txt' ".to_string()),
+        );
     }
 }

@@ -926,6 +926,11 @@ paned.sidebar-locked > separator {{
     outline-offset: -2px;
 }}
 
+.terminal-pane--file-drop {{
+    outline: 2px dashed alpha({accent}, 0.85);
+    outline-offset: -2px;
+}}
+
 button.terminal-voice-btn {{
     min-width: {sz_28};
     min-height: {sz_28};
@@ -1442,6 +1447,7 @@ mod tests {
         assert!(css.contains(".terminal-pane--focused button.terminal-voice-btn"));
         assert!(css.contains(".terminal-pane--hovered button.terminal-voice-btn"));
         assert!(css.contains(".terminal-pane--recording"));
+        assert!(css.contains(".terminal-pane--file-drop"));
         assert!(css.contains("button.sidebar-footer-btn"));
         assert!(css.contains(".settings-tab-btn--active"));
     }
