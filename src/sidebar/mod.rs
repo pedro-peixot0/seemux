@@ -54,6 +54,7 @@ pub struct Sidebar {
     // Sidebar collapse state
     header_row: GtkBox,
     settings_footer: GtkBox,
+    orchestrator_btn: Button,
     voice_btn: Button,
     settings_btn: Button,
     settings_badge_dot: GtkBox,
@@ -224,9 +225,33 @@ impl Sidebar {
             });
         }
 
-        // Bottom footer: Voice Dictation button directly above Settings
+        // Bottom footer: Orchestrator mascot button above Voice Dictation & Settings
         let settings_footer = GtkBox::new(Orientation::Vertical, 2);
         settings_footer.add_css_class("sidebar-footer");
+
+        let orch_row = GtkBox::new(Orientation::Horizontal, 6);
+        let orch_icon = gtk4::Image::from_icon_name("seemux-orchestrator-symbolic");
+        orch_icon.add_css_class("sidebar-footer-icon");
+        let orch_label = Label::new(Some("Orchestrator"));
+        orch_label.add_css_class("sidebar-footer-label");
+        orch_label.set_xalign(0.0);
+        orch_label.set_hexpand(true);
+
+        let orch_shortcut = Label::new(Some("Ctrl+Shift+A"));
+        orch_shortcut.add_css_class("sidebar-footer-shortcut");
+
+        orch_row.append(&orch_icon);
+        orch_row.append(&orch_label);
+        orch_row.append(&orch_shortcut);
+
+        let orchestrator_btn = Button::new();
+        orchestrator_btn.set_child(Some(&orch_row));
+        orchestrator_btn.add_css_class("sidebar-footer-btn");
+        orchestrator_btn.set_hexpand(true);
+        orchestrator_btn.set_can_focus(false);
+        orchestrator_btn.set_tooltip_text(Some(
+            "Session Orchestrator (Ctrl+Shift+A) — Click to speak or type; Right-click for Settings",
+        ));
 
         let voice_row = GtkBox::new(Orientation::Horizontal, 6);
         let voice_icon = gtk4::Image::from_icon_name("seemux-mic-symbolic");
@@ -278,8 +303,11 @@ impl Sidebar {
         settings_btn.add_css_class("sidebar-footer-btn");
         settings_btn.set_hexpand(true);
         settings_btn.set_can_focus(false);
-        settings_btn.set_tooltip_text(Some("Settings (Ctrl+,) — General, Voice & AI Agents"));
+        settings_btn.set_tooltip_text(Some(
+            "Settings (Ctrl+,) — General, Voice, Orchestrator & AI Agents",
+        ));
 
+        settings_footer.append(&orchestrator_btn);
         settings_footer.append(&voice_btn);
         settings_footer.append(&settings_btn);
 
@@ -312,6 +340,7 @@ impl Sidebar {
             on_tab_drag_end: Rc::new(RefCell::new(None)),
             header_row,
             settings_footer,
+            orchestrator_btn,
             voice_btn,
             settings_btn,
             settings_badge_dot,
@@ -1230,6 +1259,49 @@ impl Sidebar {
 
     pub fn connect_new_group<F: Fn() + 'static>(&self, f: F) {
         self.new_group_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn connect_orchestrator<F: Fn() + 'static>(&self, f: F) {
+        self.orchestrator_btn.connect_clicked(move |_| f());
+    }
+
+    pub fn connect_orchestrator_settings<F: Fn() + 'static>(&self, f: F) {
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(3);
+        gesture.connect_pressed(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+        });
+        gesture.connect_released(move |g, _, _, _| {
+            g.set_state(gtk4::EventSequenceState::Claimed);
+            f();
+        });
+        self.orchestrator_btn.add_controller(gesture);
+    }
+
+    pub fn set_orchestrator_button_visible(&self, visible: bool) {
+        self.orchestrator_btn.set_visible(visible);
+    }
+
+    /// Update visual styling of the mascot button (`"idle"`, `"listening"`, `"thinking"`, `"active"`).
+    pub fn set_orchestrator_button_state(&self, state: &str) {
+        self.orchestrator_btn
+            .remove_css_class("sidebar-footer-btn--recording");
+        self.orchestrator_btn
+            .remove_css_class("sidebar-footer-btn--orchestrator-active");
+        self.orchestrator_btn
+            .remove_css_class("sidebar-footer-btn--orchestrator-thinking");
+        match state {
+            "listening" => self
+                .orchestrator_btn
+                .add_css_class("sidebar-footer-btn--recording"),
+            "thinking" => self
+                .orchestrator_btn
+                .add_css_class("sidebar-footer-btn--orchestrator-thinking"),
+            "active" => self
+                .orchestrator_btn
+                .add_css_class("sidebar-footer-btn--orchestrator-active"),
+            _ => {}
+        }
     }
 
     pub fn connect_voice<F: Fn() + 'static>(&self, f: F) {

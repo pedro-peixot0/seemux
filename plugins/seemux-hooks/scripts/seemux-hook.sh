@@ -2,8 +2,8 @@
 # seemux hook script — called by Claude Code hooks via the seemux-hooks plugin
 # Reads JSON from stdin and sends it to seemux via Unix socket
 
-# Skip if not running inside a seemux terminal
-[[ -z "$SEEMUX_SOCKET" ]] && exit 0
+# Skip if not running inside a seemux terminal or if invoked by the internal orchestrator
+[[ -z "$SEEMUX_SOCKET" || -n "$SEEMUX_ORCHESTRATOR" ]] && exit 0
 
 PAYLOAD=$(cat)
 if [[ -z "$PAYLOAD" ]]; then

@@ -740,7 +740,7 @@ impl SessionManager {
         }
     }
 
-    fn find_session(&self, session_id: &str) -> Option<&Session> {
+    pub(crate) fn find_session(&self, session_id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == session_id)
     }
 

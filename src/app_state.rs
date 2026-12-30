@@ -235,6 +235,8 @@ impl AppState {
             win.sidebar
                 .set_default_startup_command(cfg.default_startup_command.as_deref());
             win.sidebar
+                .set_orchestrator_button_visible(cfg.orchestrator.enabled);
+            win.sidebar
                 .set_voice_button_visible(cfg.voice.enabled && cfg.voice.show_floating_button);
         }
 

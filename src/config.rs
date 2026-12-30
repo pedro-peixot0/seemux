@@ -157,6 +157,176 @@ impl Default for VoiceConfig {
     }
 }
 
+pub const DEFAULT_ORCHESTRATOR_TIMEOUT_SECS: u64 = 45;
+
+/// Supported CLI providers for the session orchestrator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OrchestratorProvider {
+    #[default]
+    Claude,
+    Gemini,
+    Codex,
+    Opencode,
+    Pi,
+    Custom,
+}
+
+impl OrchestratorProvider {
+    pub const ALL: &'static [Self] = &[
+        Self::Claude,
+        Self::Gemini,
+        Self::Codex,
+        Self::Opencode,
+        Self::Pi,
+        Self::Custom,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Gemini => "Gemini CLI",
+            Self::Codex => "Codex CLI",
+            Self::Opencode => "OpenCode",
+            Self::Pi => "Pi",
+            Self::Custom => "Custom CLI",
+        }
+    }
+
+    pub fn default_binary(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Gemini => "gemini",
+            Self::Codex => "codex",
+            Self::Opencode => "opencode",
+            Self::Pi => "pi",
+            Self::Custom => "",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|p| *p == self).unwrap_or(0)
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::Claude)
+    }
+}
+
+/// Configuration for the interactive session orchestrator (`[orchestrator]` in `config.toml`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrchestratorConfig {
+    /// Enable or disable the sidebar mascot button & shortcut (`Ctrl+Shift+A`).
+    #[serde(default = "default_orchestrator_enabled")]
+    pub enabled: bool,
+    /// Which AI CLI provider drives session routing (inherits `[agent_commands]` prefix when unset).
+    #[serde(default)]
+    pub provider: OrchestratorProvider,
+    /// Optional explicit command override (e.g. `"corp-wrapper claude"`).
+    /// When unset, inherits `agent_commands[provider]` or falls back to the provider binary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Optional model name passed to the CLI (e.g. `"haiku"`, `"sonnet"`, `"gemini-2.5-flash"`).
+    /// When unset, uses the CLI's own default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional extra CLI flags appended when invoking the orchestrator command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_args: Vec<String>,
+    /// Show a confirmation card before dispatching prompts to a target session.
+    /// When false, high-confidence dispatches to non-running sessions send immediately.
+    #[serde(default = "default_orchestrator_confirm")]
+    pub confirm_before_send: bool,
+    /// Automatically focus the target tab after sending a prompt to it.
+    #[serde(default)]
+    pub focus_on_send: bool,
+    /// Subprocess timeout in seconds for each routing pass.
+    #[serde(default = "default_orchestrator_timeout")]
+    pub timeout_secs: u64,
+}
+
+fn default_orchestrator_enabled() -> bool { true }
+fn default_orchestrator_confirm() -> bool { true }
+fn default_orchestrator_timeout() -> u64 { DEFAULT_ORCHESTRATOR_TIMEOUT_SECS }
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_orchestrator_enabled(),
+            provider: OrchestratorProvider::default(),
+            command: None,
+            model: None,
+            extra_args: Vec::new(),
+            confirm_before_send: default_orchestrator_confirm(),
+            focus_on_send: false,
+            timeout_secs: default_orchestrator_timeout(),
+        }
+    }
+}
+
+impl OrchestratorConfig {
+    /// Resolve the effective base command for invoking the orchestrator CLI:
+    /// 1. Explicit `orchestrator.command` (trimmed, non-empty)
+    /// 2. `agent_commands[provider]` (inherited from global `[agent_commands]`)
+    /// 3. Provider's standard binary name (`"claude"`, `"gemini"`, etc.)
+    pub fn resolve_base_command(&self, agent_commands: &BTreeMap<String, String>) -> Option<String> {
+        if let Some(cmd) = self
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(cmd.to_string());
+        }
+
+        if self.provider != OrchestratorProvider::Custom
+            && let Some(cmd) = agent_commands
+                .get(self.provider.id())
+                .map(String::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            return Some(cmd.to_string());
+        }
+
+        let fallback = self.provider.default_binary();
+        if fallback.is_empty() {
+            None
+        } else {
+            Some(fallback.to_string())
+        }
+    }
+
+    /// Return the inherited command label for Settings UI placeholder hints.
+    pub fn inherited_command_hint(&self, agent_commands: &BTreeMap<String, String>) -> String {
+        if self.provider == OrchestratorProvider::Custom {
+            return "e.g. corp-ai-cli --quiet".to_string();
+        }
+        if let Some(cmd) = agent_commands
+            .get(self.provider.id())
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            format!("Inherited: {cmd}")
+        } else {
+            format!("Default: {}", self.provider.default_binary())
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -227,6 +397,9 @@ pub struct Config {
     /// Streaming voice-to-text dictation settings (`[voice]`).
     #[serde(default)]
     pub voice: VoiceConfig,
+    /// Interactive session orchestrator settings (`[orchestrator]`).
+    #[serde(default)]
+    pub orchestrator: OrchestratorConfig,
 }
 
 /// Resolve the effective startup command for a new tab in a group:
@@ -295,6 +468,7 @@ impl Default for Config {
             notification_sound_enabled: false,
             notification_sound: default_notification_sound(),
             voice: VoiceConfig::default(),
+            orchestrator: OrchestratorConfig::default(),
         }
     }
 }
@@ -564,6 +738,7 @@ mod tests {
                 post_process_model: "gemini-3.5-flash-lite".to_string(),
                 post_process_prompt: Some("Clean up dictation.".to_string()),
             },
+            orchestrator: OrchestratorConfig::default(),
         };
 
         let toml_str = toml::to_string_pretty(&config).unwrap();
@@ -1027,5 +1202,80 @@ mod tests {
         let serialized = toml::to_string_pretty(&cfg).unwrap();
         let parsed: Config = toml::from_str(&serialized).unwrap();
         assert_eq!(parsed.default_startup_command.as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn orchestrator_config_defaults_and_roundtrips() {
+        let cfg = Config::default();
+        assert!(cfg.orchestrator.enabled);
+        assert_eq!(cfg.orchestrator.provider, OrchestratorProvider::Claude);
+        assert_eq!(cfg.orchestrator.command, None);
+        assert_eq!(cfg.orchestrator.model, None);
+        assert!(cfg.orchestrator.confirm_before_send);
+        assert!(!cfg.orchestrator.focus_on_send);
+
+        let toml_str = r#"
+[orchestrator]
+enabled = true
+provider = "gemini"
+model = "gemini-2.5-flash"
+extra_args = ["--sandbox=false"]
+confirm_before_send = false
+focus_on_send = true
+timeout_secs = 30
+"#;
+        let parsed: Config = toml::from_str(toml_str).unwrap();
+        assert_eq!(parsed.orchestrator.provider, OrchestratorProvider::Gemini);
+        assert_eq!(parsed.orchestrator.model.as_deref(), Some("gemini-2.5-flash"));
+        assert_eq!(parsed.orchestrator.extra_args, vec!["--sandbox=false"]);
+        assert!(!parsed.orchestrator.confirm_before_send);
+        assert!(parsed.orchestrator.focus_on_send);
+        assert_eq!(parsed.orchestrator.timeout_secs, 30);
+    }
+
+    #[test]
+    fn orchestrator_resolve_base_command_respects_precedence() {
+        let mut agent_commands = BTreeMap::new();
+        agent_commands.insert("claude".to_string(), "corp-wrapper claude".to_string());
+        agent_commands.insert("gemini".to_string(), "corp-wrapper gemini".to_string());
+
+        // Inherits agent_commands[provider] when orchestrator.command is unset
+        let mut orch = OrchestratorConfig::default();
+        assert_eq!(
+            orch.resolve_base_command(&agent_commands).as_deref(),
+            Some("corp-wrapper claude")
+        );
+        assert_eq!(
+            orch.inherited_command_hint(&agent_commands),
+            "Inherited: corp-wrapper claude"
+        );
+
+        // Explicit orchestrator.command overrides agent_commands
+        orch.command = Some("my-custom-claude --fast".to_string());
+        assert_eq!(
+            orch.resolve_base_command(&agent_commands).as_deref(),
+            Some("my-custom-claude --fast")
+        );
+
+        // Falls back to provider default binary when not in agent_commands
+        orch.command = None;
+        orch.provider = OrchestratorProvider::Codex;
+        assert_eq!(
+            orch.resolve_base_command(&agent_commands).as_deref(),
+            Some("codex")
+        );
+        assert_eq!(
+            orch.inherited_command_hint(&agent_commands),
+            "Default: codex"
+        );
+
+        // Custom provider requires explicit command
+        orch.provider = OrchestratorProvider::Custom;
+        assert_eq!(orch.resolve_base_command(&agent_commands), None);
+        orch.command = Some("corp-ai --pipe".to_string());
+        assert_eq!(
+            orch.resolve_base_command(&agent_commands).as_deref(),
+            Some("corp-ai --pipe")
+        );
     }
 }

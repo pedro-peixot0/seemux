@@ -16,7 +16,7 @@ use gtk4::{
 };
 
 use crate::app_state::AppState;
-use crate::config::{AgentSkillsStatus, SocketMode, VoiceTranscriptionMode};
+use crate::config::{AgentSkillsStatus, OrchestratorProvider, SocketMode, VoiceTranscriptionMode};
 use crate::notifications::sound;
 use crate::session::manager::SessionManager;
 use crate::sidebar::Sidebar;
@@ -78,6 +78,7 @@ pub(crate) fn format_selected_languages_label(codes: &[String]) -> String {
 pub(crate) enum SettingsTab {
     General,
     Voice,
+    Orchestrator,
     Agents,
 }
 
@@ -86,6 +87,7 @@ impl SettingsTab {
         match self {
             Self::General => "general",
             Self::Voice => "voice",
+            Self::Orchestrator => "orchestrator",
             Self::Agents => "agents",
         }
     }
@@ -106,7 +108,7 @@ pub(crate) fn refresh_settings_badge(sidebar: &Sidebar, config: &crate::config::
     }
 }
 
-/// Open the unified tabbed Settings overlay (`General`, `Voice`, `AI Agents`).
+/// Open the unified tabbed Settings overlay (`General`, `Voice`, `Orchestrator`, `AI Agents`).
 ///
 /// If a Settings overlay is already open on `overlay`, it is replaced cleanly so
 /// pressing `Ctrl+,` or clicking the button never stacks duplicate cards.
@@ -137,7 +139,7 @@ pub(crate) fn show_settings_overlay(
     card.set_margin_bottom(16);
     card.set_margin_start(16);
     card.set_margin_end(16);
-    card.set_width_request(540);
+    card.set_width_request(560);
 
     // Header row: title + close button
     let header_row = GtkBox::new(Orientation::Horizontal, 8);
@@ -161,14 +163,16 @@ pub(crate) fn show_settings_overlay(
 
     let general_tab_btn = Button::with_label("General");
     let voice_tab_btn = Button::with_label("Voice");
+    let orch_tab_btn = Button::with_label("Orchestrator");
     let agents_tab_btn = Button::with_label("AI Agents");
-    for btn in [&general_tab_btn, &voice_tab_btn, &agents_tab_btn] {
+    for btn in [&general_tab_btn, &voice_tab_btn, &orch_tab_btn, &agents_tab_btn] {
         btn.add_css_class("settings-tab-btn");
         btn.set_hexpand(true);
         btn.set_can_focus(false);
     }
     tab_bar.append(&general_tab_btn);
     tab_bar.append(&voice_tab_btn);
+    tab_bar.append(&orch_tab_btn);
     tab_bar.append(&agents_tab_btn);
 
     let stack = Stack::new();
@@ -815,9 +819,140 @@ pub(crate) fn show_settings_overlay(
     agents_page.append(&skills_box);
     agents_page.append(&integrations_box);
 
+    // =========================================================================
+    // TAB 3: ORCHESTRATOR
+    // =========================================================================
+    let orch_page = GtkBox::new(Orientation::Vertical, 10);
+
+    let orch_intro = Label::new(Some(
+        "Route spoken or typed commands to the right open tab using your configured AI CLI. \
+         Clicking the mascot activates Voice-to-Text when configured, or opens text input otherwise.",
+    ));
+    orch_intro.add_css_class("skills-dialog-subtitle");
+    orch_intro.set_xalign(0.0);
+    orch_intro.set_wrap(true);
+    orch_intro.set_max_width_chars(62);
+
+    let orch_enabled_check =
+        CheckButton::with_label("Enable Session Orchestrator mascot button & shortcut (Ctrl+Shift+A)");
+    orch_enabled_check.set_active(cfg_snapshot.orchestrator.enabled);
+
+    let orch_cli_box = GtkBox::new(Orientation::Vertical, 8);
+    orch_cli_box.add_css_class("skills-agent-list");
+
+    let orch_provider_row = GtkBox::new(Orientation::Horizontal, 10);
+    let orch_provider_label = Label::new(Some("AI CLI Provider:"));
+    orch_provider_label.add_css_class("skills-dialog-section");
+    let provider_labels: Vec<&str> = OrchestratorProvider::ALL
+        .iter()
+        .map(|p| p.display_name())
+        .collect();
+    let orch_provider_dropdown = DropDown::from_strings(&provider_labels);
+    orch_provider_dropdown.set_selected(cfg_snapshot.orchestrator.provider.index() as u32);
+    orch_provider_dropdown.set_hexpand(true);
+    orch_provider_row.append(&orch_provider_label);
+    orch_provider_row.append(&orch_provider_dropdown);
+
+    let orch_cmd_row = GtkBox::new(Orientation::Horizontal, 10);
+    let orch_cmd_label = Label::new(Some("Command override:"));
+    orch_cmd_label.add_css_class("skills-dialog-section");
+    let orch_cmd_entry = Entry::new();
+    orch_cmd_entry.set_hexpand(true);
+    orch_cmd_entry.set_placeholder_text(Some(
+        &cfg_snapshot
+            .orchestrator
+            .inherited_command_hint(&cfg_snapshot.agent_commands),
+    ));
+    if let Some(ref cmd) = cfg_snapshot.orchestrator.command {
+        orch_cmd_entry.set_text(cmd);
+    }
+    orch_cmd_row.append(&orch_cmd_label);
+    orch_cmd_row.append(&orch_cmd_entry);
+
+    // Update command placeholder dynamically when switching provider
+    {
+        let cmd_entry_hint = orch_cmd_entry.clone();
+        let agent_cmds_hint = cfg_snapshot.agent_commands.clone();
+        orch_provider_dropdown.connect_selected_notify(move |dd| {
+            let provider = OrchestratorProvider::from_index(dd.selected() as usize);
+            let tmp = crate::config::OrchestratorConfig {
+                provider,
+                ..crate::config::OrchestratorConfig::default()
+            };
+            cmd_entry_hint
+                .set_placeholder_text(Some(&tmp.inherited_command_hint(&agent_cmds_hint)));
+        });
+    }
+
+    let orch_model_row = GtkBox::new(Orientation::Horizontal, 10);
+    let orch_model_label = Label::new(Some("Model (optional):"));
+    orch_model_label.add_css_class("skills-dialog-section");
+    let orch_model_entry = Entry::new();
+    orch_model_entry.set_hexpand(true);
+    orch_model_entry.set_placeholder_text(Some(
+        "Default CLI model (e.g. haiku, sonnet, gemini-2.5-flash)",
+    ));
+    if let Some(ref model) = cfg_snapshot.orchestrator.model {
+        orch_model_entry.set_text(model);
+    }
+    orch_model_row.append(&orch_model_label);
+    orch_model_row.append(&orch_model_entry);
+
+    let orch_args_row = GtkBox::new(Orientation::Horizontal, 10);
+    let orch_args_label = Label::new(Some("Extra flags:"));
+    orch_args_label.add_css_class("skills-dialog-section");
+    let orch_args_entry = Entry::new();
+    orch_args_entry.set_hexpand(true);
+    orch_args_entry.set_placeholder_text(Some("Optional space-separated CLI flags"));
+    if !cfg_snapshot.orchestrator.extra_args.is_empty() {
+        orch_args_entry.set_text(&cfg_snapshot.orchestrator.extra_args.join(" "));
+    }
+    orch_args_row.append(&orch_args_label);
+    orch_args_row.append(&orch_args_entry);
+
+    let orch_inherit_hint = Label::new(Some(
+        "Leave Command override empty to automatically inherit your [agent_commands] wrapper prefix (e.g. corporate CLI).",
+    ));
+    orch_inherit_hint.add_css_class("skills-agent-path");
+    orch_inherit_hint.set_xalign(0.0);
+    orch_inherit_hint.set_wrap(true);
+    orch_inherit_hint.set_max_width_chars(62);
+
+    orch_cli_box.append(&orch_provider_row);
+    orch_cli_box.append(&orch_cmd_row);
+    orch_cli_box.append(&orch_model_row);
+    orch_cli_box.append(&orch_args_row);
+    orch_cli_box.append(&orch_inherit_hint);
+
+    let orch_behavior_box = GtkBox::new(Orientation::Vertical, 6);
+    orch_behavior_box.add_css_class("skills-agent-list");
+
+    let orch_behavior_heading = Label::new(Some("Dispatch & Safety"));
+    orch_behavior_heading.add_css_class("skills-dialog-section");
+    orch_behavior_heading.set_xalign(0.0);
+
+    let orch_confirm_check = CheckButton::with_label(
+        "Confirm before sending commands (recommended; always confirms if target is busy or ambiguous)",
+    );
+    orch_confirm_check.set_active(cfg_snapshot.orchestrator.confirm_before_send);
+
+    let orch_focus_check =
+        CheckButton::with_label("Switch focus to target tab automatically after sending");
+    orch_focus_check.set_active(cfg_snapshot.orchestrator.focus_on_send);
+
+    orch_behavior_box.append(&orch_behavior_heading);
+    orch_behavior_box.append(&orch_confirm_check);
+    orch_behavior_box.append(&orch_focus_check);
+
+    orch_page.append(&orch_intro);
+    orch_page.append(&orch_enabled_check);
+    orch_page.append(&orch_cli_box);
+    orch_page.append(&orch_behavior_box);
+
     // Add pages to stack
     stack.add_named(&general_page, Some(SettingsTab::General.stack_name()));
     stack.add_named(&voice_page, Some(SettingsTab::Voice.stack_name()));
+    stack.add_named(&orch_page, Some(SettingsTab::Orchestrator.stack_name()));
     stack.add_named(&agents_page, Some(SettingsTab::Agents.stack_name()));
 
     // Tab switching wiring
@@ -825,12 +960,14 @@ pub(crate) fn show_settings_overlay(
         let stack_sw = stack.clone();
         let g_btn = general_tab_btn.clone();
         let v_btn = voice_tab_btn.clone();
+        let o_btn = orch_tab_btn.clone();
         let a_btn = agents_tab_btn.clone();
         Rc::new(move |tab: SettingsTab| {
             stack_sw.set_visible_child_name(tab.stack_name());
             for (b, active) in [
                 (&g_btn, tab == SettingsTab::General),
                 (&v_btn, tab == SettingsTab::Voice),
+                (&o_btn, tab == SettingsTab::Orchestrator),
                 (&a_btn, tab == SettingsTab::Agents),
             ] {
                 if active {
@@ -851,6 +988,10 @@ pub(crate) fn show_settings_overlay(
     {
         let sw = switch_tab.clone();
         voice_tab_btn.connect_clicked(move |_| sw(SettingsTab::Voice));
+    }
+    {
+        let sw = switch_tab.clone();
+        orch_tab_btn.connect_clicked(move |_| sw(SettingsTab::Orchestrator));
     }
     {
         let sw = switch_tab.clone();
@@ -935,6 +1076,15 @@ pub(crate) fn show_settings_overlay(
         let vocab_save = auto_vocab_check.clone();
         let pp_save = post_process_check.clone();
         let floating_btn_save = floating_btn_check.clone();
+
+        // Orchestrator widgets
+        let orch_en_save = orch_enabled_check.clone();
+        let orch_prov_save = orch_provider_dropdown.clone();
+        let orch_cmd_save = orch_cmd_entry.clone();
+        let orch_model_save = orch_model_entry.clone();
+        let orch_args_save = orch_args_entry.clone();
+        let orch_confirm_save = orch_confirm_check.clone();
+        let orch_focus_save = orch_focus_check.clone();
 
         // AI Agents widgets
         let auto_trust_save = auto_trust_check.clone();
@@ -1035,6 +1185,26 @@ pub(crate) fn show_settings_overlay(
                 cfg.voice.auto_project_vocabulary = vocab_save.is_active();
                 cfg.voice.post_process = pp_save.is_active();
 
+                // Orchestrator
+                cfg.orchestrator.enabled = orch_en_save.is_active();
+                cfg.orchestrator.provider =
+                    OrchestratorProvider::from_index(orch_prov_save.selected() as usize);
+                let ocmd = orch_cmd_save.text().trim().to_string();
+                cfg.orchestrator.command = if ocmd.is_empty() { None } else { Some(ocmd) };
+                let omodel = orch_model_save.text().trim().to_string();
+                cfg.orchestrator.model = if omodel.is_empty() {
+                    None
+                } else {
+                    Some(omodel)
+                };
+                cfg.orchestrator.extra_args = orch_args_save
+                    .text()
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                cfg.orchestrator.confirm_before_send = orch_confirm_save.is_active();
+                cfg.orchestrator.focus_on_send = orch_focus_save.is_active();
+
                 // AI Agents & Skills
                 if installed_any {
                     cfg.agent_skills_status = AgentSkillsStatus::Installed;
@@ -1056,7 +1226,7 @@ pub(crate) fn show_settings_overlay(
                 cfg.save();
             }
 
-            // 4. Apply live changes (theme, font, editor, voice button visibility, tmux shim)
+            // 4. Apply live changes (theme, font, editor, voice/orchestrator buttons, tmux shim)
             state_save.apply_settings_live();
             refresh_settings_badge(&sid_save, &state_save.config.borrow());
 

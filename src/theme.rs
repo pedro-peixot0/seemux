@@ -1129,6 +1129,115 @@ button.sidebar-footer-btn--recording:hover {{
     background-color: alpha({status_error}, 0.14);
 }}
 
+button.sidebar-footer-btn--orchestrator-active,
+button.sidebar-footer-btn--orchestrator-active:hover {{
+    color: {accent};
+    background-color: alpha({accent}, 0.16);
+}}
+
+button.sidebar-footer-btn--orchestrator-thinking,
+button.sidebar-footer-btn--orchestrator-thinking:hover {{
+    color: {status_needs_input};
+    background-color: alpha({status_needs_input}, 0.16);
+}}
+
+.orchestrator-bar {{
+    background-color: {sidebar_bg};
+    border: 1px solid {accent};
+    border-radius: 10px;
+    padding: 10px 12px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}}
+
+.orchestrator-mascot-icon {{
+    -gtk-icon-size: 18px;
+    color: {accent};
+}}
+
+.orchestrator-mascot-icon--listening {{
+    color: {status_error};
+}}
+
+.orchestrator-mascot-icon--thinking {{
+    color: {status_needs_input};
+}}
+
+.orchestrator-mascot-icon--done {{
+    color: {status_completed};
+}}
+
+.orchestrator-entry {{
+    background-color: {window_bg};
+    background-image: none;
+    color: {text_primary};
+    caret-color: {accent};
+    border: 1px solid {separator};
+    border-radius: {rad_6};
+    padding: 4px 8px;
+    font-size: {fs_12};
+}}
+
+.orchestrator-entry:focus-within {{
+    border-color: {accent};
+}}
+
+.orchestrator-target-card {{
+    padding: 6px 10px;
+    border-radius: {rad_6};
+    background-color: {window_bg};
+    border: 1px solid alpha({accent}, 0.45);
+}}
+
+.orchestrator-target-title {{
+    color: {text_primary};
+    font-size: {fs_12};
+    font-weight: 600;
+}}
+
+.orchestrator-target-meta {{
+    color: {text_muted};
+    font-size: {fs_11};
+}}
+
+.orchestrator-warning-label {{
+    color: {status_needs_input};
+    font-size: {fs_11};
+    font-weight: 500;
+}}
+
+.orchestrator-bar button.orchestrator-candidate-btn {{
+    padding: 5px 8px;
+    border-radius: {rad_6};
+    border: 1px solid {separator};
+    background-color: {window_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+    font-size: {fs_12};
+}}
+
+.orchestrator-bar button.orchestrator-candidate-btn:hover {{
+    border-color: {accent};
+    background-color: {surface_hover};
+}}
+
+.orchestrator-bar button.orchestrator-secondary-btn {{
+    min-height: {sz_20};
+    padding: 2px 10px;
+    border-radius: {rad_4};
+    border: 1px solid {separator};
+    background-color: {window_bg};
+    background-image: none;
+    box-shadow: none;
+    color: {text_primary};
+    font-size: {fs_11};
+}}
+
+.orchestrator-bar button.orchestrator-secondary-btn:hover {{
+    border-color: {accent};
+    background-color: {surface_hover};
+}}
+
 .sidebar-footer-icon {{
     -gtk-icon-size: {fs_12};
 }}
@@ -1630,6 +1739,10 @@ mod tests {
         assert!(css.contains(".terminal-pane--file-drop"));
         assert!(css.contains("button.sidebar-footer-btn"));
         assert!(css.contains("button.sidebar-footer-btn--recording"));
+        assert!(css.contains("button.sidebar-footer-btn--orchestrator-active"));
+        assert!(css.contains("button.sidebar-footer-btn--orchestrator-thinking"));
+        assert!(css.contains(".orchestrator-bar"));
+        assert!(css.contains(".orchestrator-mascot-icon"));
         assert!(css.contains(".settings-tab-btn--active"));
         assert!(css.contains(".file-viewer-panel"));
         assert!(css.contains(".md-code-block"));

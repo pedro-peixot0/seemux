@@ -3,6 +3,7 @@ mod dialogs;
 mod file_viewer;
 mod hooks;
 mod keyboard;
+mod orchestrator_bar;
 mod search_bar;
 mod settings_dialog;
 mod voice_bar;
@@ -51,6 +52,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let sidebar = Rc::new(Sidebar::new(scheme));
     sidebar.set_configured_editor(config.borrow().editor.clone());
     sidebar.set_default_startup_command(config.borrow().default_startup_command.as_deref());
+    sidebar.set_orchestrator_button_visible(config.borrow().orchestrator.enabled);
     sidebar.set_voice_button_visible(
         config.borrow().voice.enabled && config.borrow().voice.show_floating_button,
     );
@@ -116,6 +118,14 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         manager.clone(),
         sidebar.clone(),
     );
+    let orchestrator_bar = orchestrator_bar::OrchestratorOverlayBar::new(
+        &terminal_overlay,
+        &overlay,
+        state.clone(),
+        manager.clone(),
+        sidebar.clone(),
+        notification_store.clone(),
+    );
 
     let open_settings = make_open_settings_action(&overlay, state, &manager, &sidebar);
 
@@ -164,7 +174,8 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let create_group_btn = create_group.clone();
     sidebar.connect_new_group(move || create_group_btn());
 
-    // Wire sidebar footer Voice + Settings buttons
+    // Wire sidebar footer Orchestrator + Voice + Settings buttons
+    wire_sidebar_orchestrator_actions(&sidebar, &orchestrator_bar);
     wire_sidebar_voice_actions(&sidebar, &voice_bar);
     let open_settings_btn = open_settings.clone();
     sidebar.connect_settings(move || open_settings_btn());
@@ -206,6 +217,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         &notification_store,
         &search_bar,
         &voice_bar,
+        &orchestrator_bar,
         on_new_tab,
         on_undo_close_tab,
         open_settings,
@@ -227,7 +239,9 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let app_for_close = app.clone();
     let tray_for_close = tray_handle.clone();
     let voice_for_close = voice_bar.clone();
+    let orch_for_close = orchestrator_bar.clone();
     window.connect_close_request(move |_| {
+        orch_for_close.cancel();
         voice_for_close.cancel();
         tray_for_close.shutdown();
         persistence_for_close.save_now();
@@ -309,6 +323,14 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         dropdown.manager.clone(),
         dropdown.sidebar.clone(),
     );
+    let orchestrator_bar = orchestrator_bar::OrchestratorOverlayBar::new(
+        &dropdown.terminal_overlay,
+        &dropdown.overlay,
+        state.clone(),
+        dropdown.manager.clone(),
+        dropdown.sidebar.clone(),
+        dropdown.notification_store.clone(),
+    );
     let file_viewer = file_viewer::FileViewerPanel::new(
         &dropdown.content_paned,
         &dropdown.terminal_overlay,
@@ -386,6 +408,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
 
     let create_group_btn = create_group.clone();
     dropdown.sidebar.connect_new_group(move || create_group_btn());
+    wire_sidebar_orchestrator_actions(&dropdown.sidebar, &orchestrator_bar);
     wire_sidebar_voice_actions(&dropdown.sidebar, &voice_bar);
     let open_settings_btn = open_settings.clone();
     dropdown.sidebar.connect_settings(move || open_settings_btn());
@@ -416,6 +439,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &dropdown.notification_store,
         &search_bar,
         &voice_bar,
+        &orchestrator_bar,
         on_new_tab,
         on_undo_close_tab,
         open_settings,
@@ -507,7 +531,9 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
     let persistence_for_close = persistence.clone();
     let tray_for_close = tray_handle.clone();
     let voice_for_close = voice_bar.clone();
+    let orch_for_close = orchestrator_bar.clone();
     dropdown.window().connect_close_request(move |_| {
+        orch_for_close.cancel();
         voice_for_close.cancel();
         tray_for_close.shutdown();
         persistence_for_close.save_now();
@@ -545,6 +571,23 @@ fn make_open_settings_action(
             None,
         );
     })
+}
+
+/// Wire the sidebar footer Orchestrator mascot button (above Voice & Settings):
+/// left-click activates voice or text input; right-click opens Settings → Orchestrator.
+fn wire_sidebar_orchestrator_actions(
+    sidebar: &Rc<Sidebar>,
+    orchestrator_bar: &Rc<orchestrator_bar::OrchestratorOverlayBar>,
+) {
+    let obar_click = orchestrator_bar.clone();
+    sidebar.connect_orchestrator(move || {
+        obar_click.toggle();
+    });
+
+    let obar_settings = orchestrator_bar.clone();
+    sidebar.connect_orchestrator_settings(move || {
+        obar_settings.open_settings();
+    });
 }
 
 /// Wire the sidebar footer Voice button (directly above Settings): left-click toggles

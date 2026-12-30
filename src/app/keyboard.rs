@@ -7,6 +7,7 @@ use gtk4::{
     Overlay, gdk::Key, glib,
 };
 
+use crate::app::orchestrator_bar::OrchestratorOverlayBar;
 use crate::app::search_bar::TerminalSearchBar;
 use crate::app::voice_bar::VoiceOverlayBar;
 use crate::app_state::AppState;
@@ -66,6 +67,10 @@ fn is_voice_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && shift && !alt && matches!(key, Key::M | Key::m)
 }
 
+fn is_orchestrator_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && shift && !alt && matches!(key, Key::A | Key::a)
+}
+
 fn is_settings_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && !shift && !alt && key == Key::comma
 }
@@ -91,6 +96,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     notification_store: &Rc<RefCell<NotificationStore>>,
     search_bar: &Rc<TerminalSearchBar>,
     voice_bar: &Rc<VoiceOverlayBar>,
+    orchestrator_bar: &Rc<OrchestratorOverlayBar>,
     on_new_tab: Rc<dyn Fn()>,
     on_undo_close_tab: Rc<dyn Fn()>,
     on_open_settings: Rc<dyn Fn()>,
@@ -109,6 +115,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let window_for_keys = window.clone();
     let search_bar_for_keys = search_bar.clone();
     let voice_bar_for_keys = voice_bar.clone();
+    let orchestrator_bar_for_keys = orchestrator_bar.clone();
     let close_latch_press = close_tab_latch.clone();
 
     key_controller.connect_key_pressed(move |_, key, keycode, modifiers| {
@@ -118,6 +125,14 @@ pub(crate) fn setup_keyboard_shortcuts(
         let ctrl = modifiers.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
         let shift = modifiers.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
         let alt = modifiers.contains(gtk4::gdk::ModifierType::ALT_MASK);
+
+        // Give the active orchestrator overlay first chance at Escape / Enter / Tab / 1-5
+        // so keys never leak into the underlying terminal while interacting with it.
+        if orchestrator_bar_for_keys.is_active()
+            && orchestrator_bar_for_keys.handle_key_pressed(key, modifiers)
+        {
+            return glib::Propagation::Stop;
+        }
 
         // Give the active voice dictation overlay first chance at Escape / Enter
         // so those keys never leak into the underlying terminal while dictating.
@@ -142,6 +157,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || (ctrl && shift && !alt && key == Key::R);
         let is_find = is_find_shortcut(key, ctrl, shift, alt);
         let is_voice = is_voice_shortcut(key, ctrl, shift, alt);
+        let is_orchestrator = is_orchestrator_shortcut(key, ctrl, shift, alt);
         let is_settings = is_settings_shortcut(key, ctrl, shift, alt);
         let is_new_tab = is_new_tab_shortcut(key, ctrl, shift, alt);
         let is_undo_close_tab = is_undo_close_tab_shortcut(key, ctrl, shift, alt);
@@ -154,6 +170,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || is_rename_tab
             || is_find
             || is_voice
+            || is_orchestrator
             || is_settings
             || is_new_tab
             || is_undo_close_tab
@@ -208,6 +225,11 @@ pub(crate) fn setup_keyboard_shortcuts(
 
         if is_voice {
             voice_bar_for_keys.toggle();
+            return glib::Propagation::Stop;
+        }
+
+        if is_orchestrator {
+            orchestrator_bar_for_keys.toggle();
             return glib::Propagation::Stop;
         }
 
@@ -584,6 +606,16 @@ mod tests {
         assert!(!is_voice_shortcut(Key::m, true, false, false));
         assert!(!is_voice_shortcut(Key::M, true, false, false));
         assert!(!is_voice_shortcut(Key::M, true, true, true));
+    }
+
+    #[test]
+    fn orchestrator_shortcut_matches_ctrl_shift_a_only() {
+        assert!(is_orchestrator_shortcut(Key::A, true, true, false));
+        assert!(is_orchestrator_shortcut(Key::a, true, true, false));
+        // Must NOT intercept Ctrl+A (beginning-of-line in terminals) or Alt+Ctrl+Shift+A
+        assert!(!is_orchestrator_shortcut(Key::a, true, false, false));
+        assert!(!is_orchestrator_shortcut(Key::A, true, false, false));
+        assert!(!is_orchestrator_shortcut(Key::A, true, true, true));
     }
 
     #[test]
