@@ -23,6 +23,7 @@ pub struct DropdownWindow {
     last_keypress: Rc<Cell<Option<Instant>>>,
     dialog_mode: Rc<Cell<bool>>,
     pub overlay: Overlay,
+    pub content_paned: Paned,
     pub terminal_overlay: Overlay,
     pub paned: Paned,
     pub stack: Stack,
@@ -76,9 +77,17 @@ impl DropdownWindow {
         let terminal_overlay = Overlay::new();
         terminal_overlay.set_child(Some(&stack));
 
+        let content_paned = Paned::new(Orientation::Horizontal);
+        content_paned.set_start_child(Some(&terminal_overlay));
+        content_paned.set_wide_handle(true);
+        content_paned.set_shrink_start_child(false);
+        content_paned.set_shrink_end_child(false);
+        content_paned.set_resize_start_child(true);
+        content_paned.set_resize_end_child(true);
+
         let paned = Paned::new(Orientation::Horizontal);
         paned.set_start_child(Some(&sidebar.container));
-        paned.set_end_child(Some(&terminal_overlay));
+        paned.set_end_child(Some(&content_paned));
         paned.set_position(cfg.sidebar_width);
         paned.set_wide_handle(true);
         paned.set_shrink_start_child(false);
@@ -122,6 +131,7 @@ impl DropdownWindow {
             last_keypress: Rc::new(Cell::new(None)),
             dialog_mode: Rc::new(Cell::new(false)),
             overlay,
+            content_paned,
             terminal_overlay,
             paned,
             stack,

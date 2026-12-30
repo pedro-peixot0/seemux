@@ -37,6 +37,7 @@ pub(super) fn handle_command(
         "notify" => cmd_notify(request_id, params, manager, notification_store),
         "list-notifications" => cmd_list_notifications(request_id, params, manager, sidebar, notification_store),
         "clear-notifications" => cmd_clear_notifications(request_id, params, manager, notification_store),
+        "open-file" => cmd_open_file(request_id, params, window),
         _ => error_response(request_id, &format!("unknown command: {command}")),
     }
 }
@@ -690,6 +691,61 @@ fn cmd_clear_notifications(
 
     notification_store.borrow_mut().clear_all();
     ok_response(request_id, serde_json::json!({ "ok": true }))
+}
+
+fn cmd_open_file(
+    request_id: &str,
+    params: &serde_json::Value,
+    window: &gtk4::ApplicationWindow,
+) -> CommandResponse {
+    let Some(raw_path) = params
+        .get("path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return error_response(request_id, "missing 'path' param");
+    };
+
+    let line = params
+        .get("line")
+        .and_then(|v| v.as_u64())
+        .filter(|&n| n > 0);
+
+    let path = std::path::Path::new(raw_path);
+    if !path.is_file() {
+        return error_response(request_id, &format!("file not found: {raw_path}"));
+    }
+
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved_str = resolved.to_string_lossy().into_owned();
+    let target = match line {
+        Some(n) => format!("{resolved_str}:{n}"),
+        None => resolved_str.clone(),
+    };
+
+    let _ = gtk4::prelude::WidgetExt::activate_action(
+        window,
+        "win.preview-file",
+        Some(&target.to_variant()),
+    );
+
+    if params
+        .get("focus")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        window.present();
+    }
+
+    ok_response(
+        request_id,
+        serde_json::json!({
+            "ok": true,
+            "path": resolved_str,
+            "line": line,
+        }),
+    )
 }
 
 fn format_notification_preview(title: Option<&str>, body: &str) -> String {

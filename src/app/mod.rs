@@ -1,5 +1,6 @@
 mod actions;
 mod dialogs;
+mod file_viewer;
 mod hooks;
 mod keyboard;
 mod search_bar;
@@ -60,9 +61,17 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     let terminal_overlay = Overlay::new();
     terminal_overlay.set_child(Some(&stack));
 
+    let content_paned = Paned::new(Orientation::Horizontal);
+    content_paned.set_start_child(Some(&terminal_overlay));
+    content_paned.set_wide_handle(true);
+    content_paned.set_shrink_start_child(false);
+    content_paned.set_shrink_end_child(false);
+    content_paned.set_resize_start_child(true);
+    content_paned.set_resize_end_child(true);
+
     let paned = Paned::new(Orientation::Horizontal);
     paned.set_start_child(Some(&sidebar.container));
-    paned.set_end_child(Some(&terminal_overlay));
+    paned.set_end_child(Some(&content_paned));
     paned.set_position(config.borrow().sidebar_width);
     paned.set_wide_handle(true);
     paned.set_shrink_start_child(false);
@@ -79,6 +88,14 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
     );
     SessionManager::attach_drop_overlay(&manager, &terminal_overlay);
     state.register_manager(&manager);
+
+    let file_viewer = file_viewer::FileViewerPanel::new(
+        &content_paned,
+        &terminal_overlay,
+        config.clone(),
+        manager.clone(),
+    );
+    content_paned.set_end_child(Some(&file_viewer.container));
 
     // Wrap content in overlay for centered dialogs
     let overlay = Overlay::new();
@@ -111,6 +128,7 @@ pub fn build_window(app: &Application, state: &Rc<AppState>) {
         &tray_handle,
         &search_bar,
         &voice_bar,
+        &file_viewer,
         open_settings.clone(),
     );
 
@@ -288,6 +306,13 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         dropdown.manager.clone(),
         dropdown.sidebar.clone(),
     );
+    let file_viewer = file_viewer::FileViewerPanel::new(
+        &dropdown.content_paned,
+        &dropdown.terminal_overlay,
+        state.config.clone(),
+        dropdown.manager.clone(),
+    );
+    dropdown.content_paned.set_end_child(Some(&file_viewer.container));
 
     let open_settings = make_open_settings_action(
         &dropdown.overlay,
@@ -308,6 +333,7 @@ pub fn build_quake_window(app: &Application, state: &Rc<AppState>) {
         &tray_handle,
         &search_bar,
         &voice_bar,
+        &file_viewer,
         open_settings.clone(),
     );
 
@@ -645,6 +671,7 @@ fn setup_common(
     tray_handle: &TrayHandle,
     search_bar: &Rc<search_bar::TerminalSearchBar>,
     voice_bar: &Rc<voice_bar::VoiceOverlayBar>,
+    file_viewer: &Rc<file_viewer::FileViewerPanel>,
     on_open_settings: Rc<dyn Fn()>,
 ) {
     actions::register_tab_actions(window, manager, sidebar, notification_store, persistence);
@@ -655,20 +682,32 @@ fn setup_common(
         notification_store,
         search_bar,
         voice_bar,
+        file_viewer,
         on_open_settings,
     );
     actions::setup_terminal_context_menu(stack);
     actions::setup_ctrl_click_url_open(stack);
 
-    // Wire notification changes to sidebar badge + preview updates + tray + optional sound
+    // Transient desktop notifications (never pile up in Ubuntu/GNOME tray)
+    let mgr_for_desktop_click = manager.clone();
+    let win_for_desktop_click = window.clone();
+    let desktop_notifier = crate::notifications::desktop::DesktopNotifier::new(move |session_id| {
+        mgr_for_desktop_click.borrow_mut().switch_to(session_id);
+        win_for_desktop_click.present();
+        refocus_terminal(&mgr_for_desktop_click);
+    });
+
+    // Wire notification changes to sidebar badge + preview updates + tray + desktop dismissal
     let sidebar_for_notif = sidebar.clone();
     let tray = tray_handle.clone();
+    let desktop_for_change = desktop_notifier.clone();
     notification_store.borrow_mut().set_on_change(move |session_id, count, latest, total| {
         sidebar_for_notif.update_badge(session_id, count);
 
         let preview = if count > 0 {
             latest.map(|n| n.body.as_str())
         } else {
+            desktop_for_change.dismiss_session(session_id);
             None
         };
         sidebar_for_notif.update_notification_preview(session_id, preview);
@@ -676,11 +715,40 @@ fn setup_common(
         tray.update_count(total);
     });
 
-    let cfg_for_sound = config.clone();
-    notification_store.borrow_mut().set_on_added(move |_| {
-        let cfg = cfg_for_sound.borrow();
+    let cfg_for_notif = config.clone();
+    let mgr_for_notif = manager.clone();
+    let sid_for_notif = sidebar.clone();
+    let win_for_notif = window.clone();
+    let desktop_for_added = desktop_notifier.clone();
+    notification_store.borrow_mut().set_on_added(move |notif| {
+        let cfg = cfg_for_notif.borrow();
         if cfg.notification_sound_enabled {
             crate::notifications::sound::play_notification_sound(&cfg.notification_sound);
+        }
+
+        if cfg.desktop_notifications_enabled {
+            let window_active = win_for_notif.is_active();
+            let is_focused_tab = mgr_for_notif
+                .borrow()
+                .active_id()
+                .is_some_and(|id| id == notif.session_id);
+            if !window_active || !is_focused_tab {
+                let title = sid_for_notif
+                    .tab_title(&notif.session_id)
+                    .unwrap_or_default();
+                desktop_for_added.notify(&notif.session_id, &title, &notif.body);
+            }
+        }
+    });
+
+    // Withdraw any active desktop banner for the focused tab when the window gains focus
+    let mgr_for_win_focus = manager.clone();
+    let desktop_for_win_focus = desktop_notifier;
+    window.connect_notify_local(Some("is-active"), move |win, _| {
+        if win.is_active()
+            && let Some(active_id) = mgr_for_win_focus.borrow().active_id().map(String::from)
+        {
+            desktop_for_win_focus.dismiss_session(&active_id);
         }
     });
 

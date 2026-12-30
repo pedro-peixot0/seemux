@@ -1,3 +1,4 @@
+pub mod desktop;
 pub mod hook_handler;
 pub mod hook_server;
 pub mod sound;

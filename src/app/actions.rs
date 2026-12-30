@@ -25,8 +25,8 @@ fn find_url_at(gesture: &GestureClick, x: f64, y: f64) -> Option<String> {
 }
 
 fn is_text_file_from_uri(url: &str) -> bool {
-    manager::path_from_file_uri(url)
-        .map(|p| is_text_file(std::path::Path::new(&p)))
+    super::file_viewer::parse_file_target(url)
+        .map(|target| is_text_file(&target.path))
         .unwrap_or(false)
 }
 
@@ -429,6 +429,7 @@ fn show_open_error(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn register_terminal_actions(
     window: &ApplicationWindow,
     manager: &Rc<RefCell<SessionManager>>,
@@ -436,6 +437,7 @@ pub(crate) fn register_terminal_actions(
     notification_store: &Rc<RefCell<NotificationStore>>,
     search_bar: &Rc<super::search_bar::TerminalSearchBar>,
     voice_bar: &Rc<super::voice_bar::VoiceOverlayBar>,
+    file_viewer: &Rc<super::file_viewer::FileViewerPanel>,
     on_open_settings: Rc<dyn Fn()>,
 ) {
     // term-find
@@ -459,6 +461,15 @@ pub(crate) fn register_terminal_actions(
     let action = gio::SimpleAction::new("open-settings", None);
     action.connect_activate(move |_, _| {
         open_settings();
+    });
+    window.add_action(&action);
+
+    // preview-file — open Markdown or code file in the integrated side-by-side reader
+    let fv = file_viewer.clone();
+    let action = gio::SimpleAction::new("preview-file", Some(glib::VariantTy::STRING));
+    action.connect_activate(move |_, param| {
+        let Some(target) = param.and_then(|v| v.get::<String>()) else { return };
+        fv.open_uri_or_path(&target);
     });
     window.add_action(&action);
 
@@ -545,9 +556,10 @@ pub(crate) fn register_terminal_actions(
     let action = gio::SimpleAction::new("edit-file", Some(glib::VariantTy::STRING));
     action.connect_activate(move |_, param| {
         let Some(url) = param.and_then(|v| v.get::<String>()) else { return };
-        let Some(path) = manager::path_from_file_uri(&url) else { return };
+        let Some(target) = super::file_viewer::parse_file_target(&url) else { return };
+        let path = target.path.to_string_lossy().into_owned();
 
-        let filepath = std::path::Path::new(&path);
+        let filepath = target.path.as_path();
 
         if !filepath.is_file() {
             return;
@@ -667,12 +679,63 @@ fn show_browser_error_from_sidebar(
 }
 
 fn is_text_file(path: &std::path::Path) -> bool {
-    let filename = path.file_name()
+    let filename = path
+        .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
+    let lower_name = filename.to_ascii_lowercase();
 
-    let (content_type, _uncertain) = gio::content_type_guess(Some(&filename), None::<&[u8]>);
-    gio::content_type_is_a(&content_type, "text/plain")
+    // Known extensionless / dotfile text files
+    if matches!(
+        lower_name.as_str(),
+        "makefile" | "dockerfile" | "license" | "readme" | "changelog" | "justfile"
+            | "cargo.lock" | "gemfile" | "procfile" | ".gitignore" | ".gitattributes"
+            | ".editorconfig" | ".env" | ".env.example" | ".env.local"
+    ) || lower_name.starts_with("dockerfile.")
+    {
+        return true;
+    }
+
+    // Explicitly recognize code/markdown/config extensions (notably `.ts`, which
+    // Linux shared-mime-info often classifies as `video/mp2t`).
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower_ext = ext.to_ascii_lowercase();
+        if matches!(
+            lower_ext.as_str(),
+            "md" | "markdown" | "mdx" | "mkd" | "txt" | "rst" | "adoc" | "org"
+                | "rs" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+                | "py" | "pyi" | "go" | "c" | "h" | "cc" | "cpp" | "cxx" | "hpp"
+                | "java" | "kt" | "kts" | "cs" | "swift" | "rb" | "php" | "lua"
+                | "zig" | "nim" | "ex" | "exs" | "erl" | "hs" | "ml" | "scala"
+                | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd"
+                | "json" | "jsonc" | "jsonl" | "toml" | "yaml" | "yml" | "ini"
+                | "cfg" | "conf" | "env" | "properties" | "xml" | "svg"
+                | "html" | "htm" | "css" | "scss" | "sass" | "less" | "vue" | "svelte"
+                | "sql" | "graphql" | "gql" | "proto" | "tf" | "hcl" | "nix"
+                | "diff" | "patch" | "log" | "csv" | "tsv" | "lock"
+        ) {
+            return true;
+        }
+    }
+
+    let (content_type, uncertain) = gio::content_type_guess(Some(&filename), None::<&[u8]>);
+    if gio::content_type_is_a(&content_type, "text/plain") {
+        return true;
+    }
+
+    // For unknown extensions on an existing file, sniff the first 512 bytes for NUL
+    if uncertain
+        && path.is_file()
+        && let Ok(mut file) = std::fs::File::open(path)
+    {
+        use std::io::Read;
+        let mut buf = [0u8; 512];
+        if let Ok(n) = file.read(&mut buf) {
+            return n == 0 || !buf[..n].contains(&0);
+        }
+    }
+
+    false
 }
 
 pub(crate) fn setup_terminal_context_menu(stack: &Stack) {
@@ -695,6 +758,13 @@ pub(crate) fn setup_terminal_context_menu(stack: &Stack) {
 
             if url.starts_with("file://") {
                 if is_text_file_from_uri(url) {
+                    let preview_item = gio::MenuItem::new(Some("Preview in Seemux"), None);
+                    preview_item.set_action_and_target_value(
+                        Some("win.preview-file"),
+                        Some(&url.to_variant()),
+                    );
+                    url_section.append_item(&preview_item);
+
                     let item = gio::MenuItem::new(Some("Open in Editor"), None);
                     item.set_action_and_target_value(
                         Some("win.edit-file"),
@@ -790,7 +860,7 @@ pub(crate) fn setup_ctrl_click_url_open(stack: &Stack) {
         let Some(stack_widget) = gesture.widget() else { return };
 
         if url.starts_with("file://") && is_text_file_from_uri(&url) {
-            let _ = stack_widget.activate_action("win.edit-file", Some(&url.to_variant()));
+            let _ = stack_widget.activate_action("win.preview-file", Some(&url.to_variant()));
         } else {
             let _ = stack_widget.activate_action("win.open-url", Some(&url.to_variant()));
         }

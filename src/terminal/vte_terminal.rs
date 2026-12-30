@@ -118,6 +118,10 @@ fn url_regex_rust() -> &'static Regex {
     URL_REGEX_RUST.get_or_init(|| Regex::new(URL_REGEX).expect("URL_REGEX is valid Rust regex"))
 }
 
+/// Conservative PCRE2 pattern for visual hover feedback (pointer cursor) on local
+/// file paths such as `/abs/path/file.md:12`, `~/notes/plan.md`, or `src/app/mod.rs:42`.
+const FILE_PATH_HOVER_REGEX: &str = r"(?:(?<![:\w/])(?:/|~/)[a-zA-Z0-9._+-]+(?:/[a-zA-Z0-9._+-]+)+(?::\d+(?::\d+)?)?|(?<![:\w/.])[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)+\.[a-zA-Z0-9]{1,10}(?::\d+(?::\d+)?)?)";
+
 /// Find the URL match whose `[start, end)` byte interval contains `offset`.
 ///
 /// Pure function: no GTK/VTE dependency.
@@ -126,6 +130,121 @@ fn find_url_in_logical_line<'a>(line: &'a str, offset: usize, regex: &Regex) -> 
         .find_iter(line)
         .find(|m| m.start() <= offset && offset < m.end())
         .map(|m| m.as_str())
+}
+
+fn is_path_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '`' | '\'' | '"' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | ';' | ','
+        )
+}
+
+/// Split an optional `#L<line>` or `:line` / `:line:col` suffix from a path token.
+fn split_path_and_line(raw: &str) -> (&str, Option<usize>) {
+    if let Some((before, frag)) = raw.rsplit_once('#')
+        && let Some(rest) = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l'))
+        && let Some(digits) = rest.split(['-', ',']).next()
+        && let Ok(n) = digits.parse::<usize>()
+        && n > 0
+        && !before.is_empty()
+    {
+        return (before, Some(n));
+    }
+
+    if let Some((prefix, last)) = raw.rsplit_once(':')
+        && !prefix.is_empty()
+        && let Ok(last_num) = last.parse::<usize>()
+        && last_num > 0
+    {
+        if let Some((path_only, line_str)) = prefix.rsplit_once(':')
+            && !path_only.is_empty()
+            && let Ok(line_num) = line_str.parse::<usize>()
+            && line_num > 0
+        {
+            return (path_only, Some(line_num));
+        }
+        return (prefix, Some(last_num));
+    }
+
+    (raw, None)
+}
+
+/// Extract a real local file path (with optional `:line`, `:line:col`, or `#L<line>`)
+/// at byte `offset` within `line`, resolving relative paths against `cwd` and verifying
+/// that the target exists as a regular file on disk.
+///
+/// Returns a `file://...` URI (preserving `:line` suffix when present).
+/// Pure filesystem helper: no GTK/VTE dependency.
+pub(crate) fn extract_file_path_at(
+    line: &str,
+    offset: usize,
+    cwd: Option<&std::path::Path>,
+) -> Option<String> {
+    if line.is_empty() {
+        return None;
+    }
+
+    // Clamp `offset` to a valid char boundary inside `line`
+    let mut pos = offset.min(line.len().saturating_sub(1));
+    while pos > 0 && !line.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    let ch = line[pos..].chars().next()?;
+    if is_path_delimiter(ch) {
+        return None;
+    }
+
+    let mut start = pos;
+    for (idx, c) in line[..pos].char_indices().rev() {
+        if is_path_delimiter(c) {
+            break;
+        }
+        start = idx;
+    }
+
+    let mut end = pos + ch.len_utf8();
+    for (rel_idx, c) in line[end..].char_indices() {
+        if is_path_delimiter(c) {
+            break;
+        }
+        end = pos + ch.len_utf8() + rel_idx + c.len_utf8();
+    }
+
+    let mut token = &line[start..end];
+    // Trim trailing sentence punctuation while keeping meaningful path endings
+    token = token.trim_end_matches(['.', ':', '!', '?']);
+    if token.is_empty() || token.contains("://") {
+        return None;
+    }
+
+    let (raw_path, line_num) = split_path_and_line(token);
+    if raw_path.is_empty() {
+        return None;
+    }
+
+    let candidate = if let Some(rest) = raw_path.strip_prefix("~/") {
+        let home = env::var_os("HOME")?;
+        std::path::PathBuf::from(home).join(rest)
+    } else {
+        let p = std::path::Path::new(raw_path);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd?.join(p)
+        }
+    };
+
+    if !candidate.is_file() {
+        return None;
+    }
+
+    let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+    let mut uri = format!("file://{}", resolved.display());
+    if let Some(n) = line_num {
+        uri.push_str(&format!(":{n}"));
+    }
+    Some(uri)
 }
 
 /// Walk row indices to find the bounds of the logical line containing `click_row`.
@@ -323,6 +442,11 @@ impl VteTerminal {
 
         let tag = terminal.match_add_regex(&regex, 0);
         terminal.match_set_cursor_name(tag, "pointer");
+
+        if let Ok(path_regex) = vte4::Regex::for_match(FILE_PATH_HOVER_REGEX, PCRE2_MULTILINE) {
+            let path_tag = terminal.match_add_regex(&path_regex, 0);
+            terminal.match_set_cursor_name(path_tag, "pointer");
+        }
     }
 
     fn setup_clipboard_copy(terminal: &Terminal) {
@@ -747,24 +871,56 @@ impl VteTerminal {
         };
         let offset = (row_start + prefix_len).min(logical_line.len());
 
-        let url = find_url_in_logical_line(&logical_line, offset, url_regex_rust())?;
+        let cwd = Self::terminal_live_cwd(terminal).map(std::path::PathBuf::from);
 
-        if url.starts_with("www.") {
-            Some(format!("https://{url}"))
-        } else if url.starts_with("./") || url.starts_with("../") {
-            let cwd = terminal
-                .current_directory_uri()
-                .and_then(|uri| crate::session::manager::path_from_file_uri(&uri));
-
-            if let Some(cwd) = cwd {
-                let path = std::path::Path::new(&cwd).join(url);
-                Some(format!("file://{}", path.display()))
+        if let Some(url) = find_url_in_logical_line(&logical_line, offset, url_regex_rust()) {
+            if url.starts_with("www.") {
+                return Some(format!("https://{url}"));
+            } else if url.starts_with("./") || url.starts_with("../") {
+                if let Some(ref cwd) = cwd {
+                    let (raw_path, line_num) = split_path_and_line(url);
+                    let joined = cwd.join(raw_path);
+                    let resolved = if joined.exists() {
+                        std::fs::canonicalize(&joined).unwrap_or(joined)
+                    } else {
+                        joined
+                    };
+                    let mut uri = format!("file://{}", resolved.display());
+                    if let Some(n) = line_num {
+                        uri.push_str(&format!(":{n}"));
+                    }
+                    return Some(uri);
+                } else {
+                    return Some(url.to_string());
+                }
             } else {
-                Some(url.to_string())
+                return Some(url.to_string());
             }
-        } else {
-            Some(url.to_string())
         }
+
+        extract_file_path_at(&logical_line, offset, cwd.as_deref())
+    }
+
+    /// Best-effort live working directory from a bare `vte4::Terminal`, checking
+    /// the foreground PTY process's `/proc/<pgid>/cwd` first and falling back to OSC 7.
+    fn terminal_live_cwd(terminal: &Terminal) -> Option<String> {
+        if let Some(pty) = terminal.pty() {
+            let fd = pty.fd().as_raw_fd();
+            if fd >= 0 {
+                let pgid = unsafe { libc::tcgetpgrp(fd) };
+                if pgid > 0
+                    && let Ok(path) = std::fs::read_link(format!("/proc/{pgid}/cwd"))
+                    && let Some(s) = path.to_str()
+                    && !s.is_empty()
+                {
+                    return Some(s.to_string());
+                }
+            }
+        }
+
+        terminal
+            .current_directory_uri()
+            .and_then(|uri| crate::session::manager::path_from_file_uri(&uri))
     }
 
     pub fn is_running(&self) -> &Rc<Cell<bool>> {
@@ -1068,5 +1224,49 @@ mod tests {
             ]),
             Some("'/home/pedro/My Pictures/shot 1.png' '/tmp/it'\\''s-a-test.txt' ".to_string()),
         );
+    }
+
+    #[test]
+    fn extract_file_path_at_resolves_relative_backtick_and_line_suffix() {
+        let dir = std::env::temp_dir().join(format!("seemux-test-links-{}", std::process::id()));
+        let sub = dir.join("docs");
+        let _ = std::fs::create_dir_all(&sub);
+        let md = sub.join("PLAN.md");
+        let rs = dir.join("main.rs");
+        std::fs::write(&md, "# Plan\n").unwrap();
+        std::fs::write(&rs, "fn main() {}\n").unwrap();
+
+        let md_canon = std::fs::canonicalize(&md).unwrap();
+        let rs_canon = std::fs::canonicalize(&rs).unwrap();
+
+        // Backtick-wrapped repo-relative Markdown path
+        let line1 = "Read `docs/PLAN.md` for details.";
+        let off1 = line1.find("PLAN").unwrap();
+        assert_eq!(
+            extract_file_path_at(line1, off1, Some(&dir)),
+            Some(format!("file://{}", md_canon.display())),
+        );
+
+        // Path with :line:col suffix and trailing sentence punctuation
+        let line2 = "Error at main.rs:42:7.";
+        let off2 = line2.find("main.rs").unwrap() + 2;
+        assert_eq!(
+            extract_file_path_at(line2, off2, Some(&dir)),
+            Some(format!("file://{}:42", rs_canon.display())),
+        );
+
+        // Absolute path with #L10 fragment inside markdown link syntax
+        let line3 = format!("See [Plan]({}#L10)", md.display());
+        let off3 = line3.find("PLAN.md").unwrap();
+        assert_eq!(
+            extract_file_path_at(&line3, off3, None),
+            Some(format!("file://{}:10", md_canon.display())),
+        );
+
+        // Non-existent word returns None
+        let line4 = "Just ordinary words here";
+        assert_eq!(extract_file_path_at(line4, 6, Some(&dir)), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

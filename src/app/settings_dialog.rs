@@ -265,6 +265,11 @@ pub(crate) fn show_settings_overlay(
     let tray_check = CheckButton::with_label("Show system tray icon (applies on restart)");
     tray_check.set_active(cfg_snapshot.tray_enabled);
 
+    let desktop_notif_check = CheckButton::with_label(
+        "Temporary desktop notifications (auto-dismiss banner, click to focus tab)",
+    );
+    desktop_notif_check.set_active(cfg_snapshot.desktop_notifications_enabled);
+
     let notif_sound_row = GtkBox::new(Orientation::Horizontal, 8);
     let notif_sound_check = CheckButton::with_label("Notification sound:");
     notif_sound_check.set_active(cfg_snapshot.notification_sound_enabled);
@@ -304,6 +309,7 @@ pub(crate) fn show_settings_overlay(
     behavior_box.append(&behavior_heading);
     behavior_box.append(&editor_row);
     behavior_box.append(&startup_cmd_row);
+    behavior_box.append(&desktop_notif_check);
     behavior_box.append(&notif_sound_row);
     behavior_box.append(&updates_check);
     behavior_box.append(&tray_check);
@@ -915,6 +921,7 @@ pub(crate) fn show_settings_overlay(
         let font_sz_save = font_size_spin.clone();
         let editor_save = editor_entry.clone();
         let startup_cmd_save = startup_cmd_entry.clone();
+        let desktop_notif_save = desktop_notif_check.clone();
         let notif_sound_en_save = notif_sound_check.clone();
         let notif_sound_dd_save = notif_sound_dropdown.clone();
         let updates_save = updates_check.clone();
@@ -1002,6 +1009,7 @@ pub(crate) fn show_settings_overlay(
                 cfg.editor = if ed.is_empty() { None } else { Some(ed) };
                 let startup = startup_cmd_save.text().trim().to_string();
                 cfg.default_startup_command = if startup.is_empty() { None } else { Some(startup) };
+                cfg.desktop_notifications_enabled = desktop_notif_save.is_active();
                 cfg.notification_sound_enabled = notif_sound_en_save.is_active();
                 let sound_idx = notif_sound_dd_save.selected() as usize;
                 let sound_preset = sound::SOUND_PRESETS

@@ -1313,6 +1313,220 @@ popover.settings-popover button:hover {{
     background-color: {surface_hover};
     color: {text_primary};
 }}
+
+/* Integrated Markdown & Code Reader side panel */
+
+.file-viewer-panel {{
+    background-color: {window_bg};
+    border-left: 1px solid {separator};
+}}
+
+.file-viewer-header {{
+    background-color: {sidebar_bg};
+    border-bottom: 1px solid {separator};
+    padding: 6px 10px;
+}}
+
+.file-viewer-title {{
+    color: {text_primary};
+    font-weight: 600;
+    font-size: 12.5px;
+}}
+
+.file-viewer-path {{
+    color: {text_muted};
+    font-size: 10.5px;
+}}
+
+button.file-viewer-btn {{
+    min-height: 24px;
+    min-width: 24px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+    font-size: 11px;
+}}
+
+button.file-viewer-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+    border-color: {separator};
+}}
+
+button.file-viewer-close-btn:hover {{
+    color: {status_error};
+}}
+
+.file-viewer-scroll {{
+    background-color: {window_bg};
+}}
+
+.file-viewer-notice {{
+    color: {status_needs_input};
+    background-color: alpha({status_needs_input}, 0.10);
+    border-bottom: 1px solid alpha({status_needs_input}, 0.25);
+    padding: 8px 14px;
+    font-size: 12px;
+}}
+
+textview.file-viewer-code,
+textview.file-viewer-code text {{
+    background-color: {window_bg};
+    color: {text_primary};
+}}
+
+/* Rendered Markdown document */
+
+.md-doc {{
+    padding: 16px 20px 28px 20px;
+}}
+
+.md-h1 {{
+    color: {text_primary};
+    font-size: 21px;
+    font-weight: 700;
+    margin-top: 8px;
+    margin-bottom: 2px;
+}}
+
+.md-h2 {{
+    color: {text_primary};
+    font-size: 17px;
+    font-weight: 700;
+    margin-top: 12px;
+    margin-bottom: 2px;
+}}
+
+.md-h3 {{
+    color: {accent};
+    font-size: 14.5px;
+    font-weight: 700;
+    margin-top: 10px;
+}}
+
+.md-h4,
+.md-h5,
+.md-h6 {{
+    color: {text_secondary};
+    font-size: 13px;
+    font-weight: 700;
+    margin-top: 8px;
+}}
+
+.md-heading-sep {{
+    background-color: {separator};
+    min-height: 1px;
+    margin-bottom: 6px;
+}}
+
+.md-paragraph {{
+    color: {text_primary};
+    font-size: 13px;
+    line-height: 1.5;
+}}
+
+.md-blockquote {{
+    border-left: 3px solid {accent};
+    background-color: alpha({sidebar_bg}, 0.72);
+    padding: 8px 12px;
+    border-radius: 0 6px 6px 0;
+    margin-top: 4px;
+    margin-bottom: 4px;
+}}
+
+.md-list {{
+    margin-top: 2px;
+    margin-bottom: 4px;
+}}
+
+.md-list-marker {{
+    color: {accent};
+    font-weight: 600;
+    font-size: 13px;
+    min-width: 14px;
+}}
+
+.md-hr {{
+    background-color: {separator};
+    min-height: 1px;
+    margin-top: 8px;
+    margin-bottom: 8px;
+}}
+
+.md-code-block {{
+    background-color: {sidebar_bg};
+    border: 1px solid {separator};
+    border-radius: 8px;
+    margin-top: 4px;
+    margin-bottom: 6px;
+}}
+
+.md-code-header {{
+    padding: 4px 10px;
+    border-bottom: 1px solid {separator};
+    background-color: alpha({separator}, 0.35);
+    border-radius: 8px 8px 0 0;
+}}
+
+.md-code-lang {{
+    color: {text_muted};
+    font-size: 10.5px;
+    font-weight: 600;
+}}
+
+button.md-code-copy-btn {{
+    min-height: 20px;
+    padding: 1px 7px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    color: {text_secondary};
+    font-size: 10.5px;
+}}
+
+button.md-code-copy-btn:hover {{
+    color: {text_primary};
+    background-color: {surface_hover};
+    border-color: {separator};
+}}
+
+.md-code-body {{
+    font-family: monospace;
+    font-size: 12px;
+    color: {text_primary};
+    padding: 10px 12px;
+}}
+
+.md-table-wrap {{
+    margin-top: 4px;
+    margin-bottom: 6px;
+    border: 1px solid {separator};
+    border-radius: 6px;
+}}
+
+.md-table-cell {{
+    padding: 6px 10px;
+    font-size: 12.5px;
+    color: {text_primary};
+    border-right: 1px solid alpha({separator}, 0.6);
+    border-bottom: 1px solid alpha({separator}, 0.6);
+}}
+
+.md-table-th {{
+    background-color: {sidebar_bg};
+    font-weight: 700;
+    color: {accent};
+}}
+
+.md-table-row-alt {{
+    background-color: alpha({sidebar_bg}, 0.45);
+}}
 {tab_color_rules}
 "#,
         name = s.name,
@@ -1450,5 +1664,8 @@ mod tests {
         assert!(css.contains(".terminal-pane--file-drop"));
         assert!(css.contains("button.sidebar-footer-btn"));
         assert!(css.contains(".settings-tab-btn--active"));
+        assert!(css.contains(".file-viewer-panel"));
+        assert!(css.contains(".md-code-block"));
+        assert!(css.contains(".md-table"));
     }
 }

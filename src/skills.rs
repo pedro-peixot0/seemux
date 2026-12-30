@@ -17,7 +17,7 @@ pub const SKILL_CONTENT: &str = include_str!("../plugins/seemux-hooks/skills/see
 
 /// Semantic version of the embedded skill content. Bump whenever `SKILL.md` changes
 /// meaningfully so users who opted in can be offered an update.
-pub const SKILL_VERSION: &str = "1.0.0";
+pub const SKILL_VERSION: &str = "1.1.0";
 
 const SKILL_DIR_NAME: &str = "seemux";
 const SKILL_FILE_NAME: &str = "SKILL.md";

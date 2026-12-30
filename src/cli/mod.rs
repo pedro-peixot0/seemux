@@ -884,10 +884,122 @@ fn build_rpc_call_inner(
             Ok((method.to_string(), params))
         }
 
+        "open" => {
+            let mut raw_target: Option<String> = None;
+            let mut explicit_line: Option<u64> = None;
+            let mut focus = false;
+            let mut i = 0;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--focus" => focus = true,
+                    "--line" | "-l" => {
+                        let raw = take_val(args, &mut i, "--line")?;
+                        let n = raw
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|&v| v > 0)
+                            .ok_or_else(|| CliError::Usage(format!("invalid --line value '{raw}'")))?;
+                        explicit_line = Some(n);
+                    }
+                    s if s.starts_with('-') => {
+                        return Err(CliError::Usage(format!("unknown argument '{s}' for open")));
+                    }
+                    pos => {
+                        if raw_target.is_some() {
+                            return Err(CliError::Usage(format!("unexpected extra argument '{pos}' for open")));
+                        }
+                        raw_target = Some(pos.to_string());
+                    }
+                }
+                i += 1;
+            }
+
+            let Some(target) = raw_target else {
+                return Err(CliError::Usage("open requires <path[:line]>".to_string()));
+            };
+
+            let (path_str, parsed_line) = resolve_open_target(&target);
+            let line = explicit_line.or(parsed_line);
+
+            let mut params = serde_json::json!({
+                "path": path_str,
+                "focus": focus,
+            });
+            if let Some(n) = line {
+                params["line"] = serde_json::json!(n);
+            }
+            Ok(("open-file".to_string(), params))
+        }
+
         unknown => Err(CliError::Usage(format!(
             "unknown subcommand '{unknown}' (run 'seemux --help' for usage)"
         ))),
     }
+}
+
+/// Resolve a CLI `open` path target (supporting `file://`, `~/`, relative paths, `:line`, `:line:col`, and `#L<line>`).
+fn resolve_open_target(raw: &str) -> (String, Option<u64>) {
+    let trimmed = raw.trim();
+
+    let (without_frag, frag_line) = if let Some((before, frag)) = trimmed.rsplit_once('#')
+        && let Some(rest) = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l'))
+        && let Some(digits) = rest.split(['-', ',']).next()
+        && let Ok(n) = digits.parse::<u64>()
+        && n > 0
+        && !before.is_empty()
+    {
+        (before, Some(n))
+    } else {
+        (trimmed, None)
+    };
+
+    let decoded = if without_frag.starts_with("file://") {
+        crate::session::manager::path_from_file_uri(without_frag)
+            .unwrap_or_else(|| without_frag.to_string())
+    } else {
+        without_frag.to_string()
+    };
+
+    let (path_part, colon_line) = if frag_line.is_none() && !std::path::Path::new(&decoded).exists() {
+        split_cli_line_col(&decoded)
+    } else {
+        (decoded.as_str(), None)
+    };
+
+    let expanded = if let Some(rest) = path_part.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(rest))
+            .unwrap_or_else(|| PathBuf::from(path_part))
+    } else {
+        let p = PathBuf::from(path_part);
+        if p.is_absolute() {
+            p
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(p)
+        } else {
+            p
+        }
+    };
+
+    (expanded.to_string_lossy().into_owned(), frag_line.or(colon_line))
+}
+
+fn split_cli_line_col(raw: &str) -> (&str, Option<u64>) {
+    if let Some((prefix, last)) = raw.rsplit_once(':')
+        && !prefix.is_empty()
+        && let Ok(last_num) = last.parse::<u64>()
+        && last_num > 0
+    {
+        if let Some((path_only, line_str)) = prefix.rsplit_once(':')
+            && !path_only.is_empty()
+            && let Ok(line_num) = line_str.parse::<u64>()
+            && line_num > 0
+        {
+            return (path_only, Some(line_num));
+        }
+        return (prefix, Some(last_num));
+    }
+    (raw, None)
 }
 
 fn take_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, CliError> {
@@ -1000,6 +1112,15 @@ fn print_human_output(sub: &str, result: &serde_json::Value) {
                 }
             }
         }
+        "open" => {
+            if let Some(path) = result.get("path").and_then(|v| v.as_str()) {
+                if let Some(line) = result.get("line").and_then(|v| v.as_u64()) {
+                    println!("Opened {path}:{line}");
+                } else {
+                    println!("Opened {path}");
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -1046,6 +1167,7 @@ SUBCOMMANDS:
   send-key [--session <id>] [--pane <id>] <key...>  Send named keys (enter, ctrl+c, esc, up, ...)
   read-screen, capture [--session <id>] [--pane <id>]     Read terminal viewport or scrollback
                        [--lines <N>] [--scrollback]
+  open <path[:line]> [--line <N>] [--focus]         Preview a Markdown or code file in the side reader
   notify [--session <id>] [--title <t>] [--body <b>]      Send a notification / update status pill
          [--status running|needs-input|completed|error|idle] [--force]
   notifications [--session <id>] [--clear]          List or clear session notifications
@@ -1123,6 +1245,26 @@ mod tests {
 
         let bad = build_rpc_call("send-key", &[s("not-a-key")], Some("sid-1"));
         assert!(matches!(bad, Err(CliError::Usage(_))));
+    }
+
+    #[test]
+    fn build_rpc_call_open_parses_line_and_focus() {
+        let (method, params) =
+            build_rpc_call("open", &[s("/tmp/plan.md:42:3"), s("--focus")], Some("sid-1")).unwrap();
+        assert_eq!(method, "open-file");
+        assert_eq!(params["path"], "/tmp/plan.md");
+        assert_eq!(params["line"], 42);
+        assert_eq!(params["focus"], true);
+        assert_eq!(params["caller_session_id"], "sid-1");
+
+        let (method2, params2) =
+            build_rpc_call("open", &[s("/tmp/code.rs"), s("--line"), s("15")], None).unwrap();
+        assert_eq!(method2, "open-file");
+        assert_eq!(params2["path"], "/tmp/code.rs");
+        assert_eq!(params2["line"], 15);
+        assert_eq!(params2["focus"], false);
+
+        assert!(matches!(build_rpc_call("open", &[], None), Err(CliError::Usage(_))));
     }
 
     #[test]

@@ -19,6 +19,7 @@ If `$SEEMUX_SOCKET` is unset, you are not running inside `seemux` — do not inv
 - **Use `seemux read-screen --scrollback`** when you need to inspect logs, stack traces, or output from another tab (for example, a running dev server or build tab) instead of asking the user to copy and paste it.
 - **Use `seemux send` / `seemux send-key`** to restart a server (`ctrl+c`, then re-run), interact with an existing REPL/shell tab, or run commands in a dedicated pane without blocking your own session.
 - **Use `seemux list` / `seemux tree` / `seemux identify`** before opening a new tab so you can reuse or inspect an existing tab instead of spawning duplicates.
+- **Use `seemux open <path[:line]>`** when you write a Markdown plan, spec, report, or want the user to inspect a specific source file/line directly inside seemux's integrated side-by-side Markdown & Code Reader (the panel also live-reloads as you edit the file).
 - **Use `seemux notify`** when finishing a long task, hitting an error, or needing user attention in the sidebar.
 - **Keep using regular Bash** for fast, one-shot commands (`git status`, `rg`, quick builds/tests, file inspection).
 
@@ -45,6 +46,10 @@ seemux split-session "$SID" --direction right
 
 # Split a pane inside a session
 seemux split [--session "$SID"] --direction right|down [--cwd "$PWD"] -- <cmd...>
+
+# Preview a Markdown document or code file in the integrated side-by-side reader
+seemux open docs/PLAN.md
+seemux open src/main.rs:42
 
 # Read output / scrollback from a tab
 seemux read-screen --session "$SID" --lines 100 --scrollback

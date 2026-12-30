@@ -215,6 +215,9 @@ pub struct Config {
     /// groups can override it with a custom command or explicitly disable it (`Some("")`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_startup_command: Option<String>,
+    /// Show temporary, auto-dismissing desktop notification banners (freedesktop `transient`).
+    #[serde(default = "default_desktop_notifications_enabled")]
+    pub desktop_notifications_enabled: bool,
     /// Play a notification sound when a seemux notification arrives (disabled by default).
     #[serde(default)]
     pub notification_sound_enabled: bool,
@@ -257,6 +260,7 @@ fn default_browser_zoom() -> f32 { 1.5 }
 fn default_zoom() -> f64 { DEFAULT_ZOOM }
 fn default_check_for_updates() -> bool { true }
 fn default_auto_trust_resumed_claude_dirs() -> bool { true }
+fn default_desktop_notifications_enabled() -> bool { true }
 fn default_notification_sound() -> String { "chime".to_string() }
 
 impl Default for Config {
@@ -287,6 +291,7 @@ impl Default for Config {
             agent_skills_version: None,
             editor: None,
             default_startup_command: None,
+            desktop_notifications_enabled: default_desktop_notifications_enabled(),
             notification_sound_enabled: false,
             notification_sound: default_notification_sound(),
             voice: VoiceConfig::default(),
@@ -545,6 +550,7 @@ mod tests {
             default_startup_command: Some("claude".to_string()),
             notification_sound_enabled: true,
             notification_sound: "bell".to_string(),
+            desktop_notifications_enabled: false,
             voice: VoiceConfig {
                 enabled: false,
                 show_floating_button: false,
@@ -585,6 +591,7 @@ mod tests {
         assert_eq!(parsed.default_startup_command.as_deref(), Some("claude"));
         assert!(parsed.notification_sound_enabled);
         assert_eq!(parsed.notification_sound, "bell");
+        assert!(!parsed.desktop_notifications_enabled);
         assert!(!parsed.voice.enabled);
         assert_eq!(parsed.voice.mode, VoiceTranscriptionMode::Verbatim);
         assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
@@ -605,6 +612,7 @@ mod tests {
         assert_eq!(parsed.default_startup_command, None);
         assert!(!parsed.notification_sound_enabled);
         assert_eq!(parsed.notification_sound, "chime");
+        assert!(parsed.desktop_notifications_enabled);
         assert_eq!(parsed.voice, VoiceConfig::default());
         assert_eq!(parsed.voice.language_codes, vec!["pt-BR", "en-US"]);
         assert_eq!(parsed.voice.model, DEFAULT_VOICE_MODEL);
