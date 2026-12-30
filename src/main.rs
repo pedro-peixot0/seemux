@@ -65,6 +65,7 @@ fn main() -> glib::ExitCode {
         let display = gtk4::gdk::Display::default().expect("Could not connect to a display");
         let icon_theme = gtk4::IconTheme::for_display(&display);
         icon_theme.add_resource_path("/com/asermax/seemux/icons");
+        gtk4::Window::set_default_icon_name("seemux");
 
         // Load theme CSS once for the display
         let (color_scheme, zoom) = {

@@ -41,8 +41,9 @@ impl Tray for SeemuxTray {
     }
 
     fn icon_name(&self) -> String {
-        // Empty name forces ksni to use icon_pixmap() instead of theme lookup
-        if self.count > 0 {
+        // Empty name forces ksni to use icon_pixmap() instead of host theme lookup,
+        // ensuring our embedded Seemux logo always renders even in portable AppImage builds.
+        if self.count > 0 || self.icon_name.is_empty() || self.icon_name == "seemux" {
             String::new()
         } else {
             self.icon_name.clone()
@@ -223,14 +224,17 @@ pub fn setup_tray(icon_name: &str, socket_path: &Path, quake: bool, accent_color
         (22, argb_22),
     ];
 
+    let badge_color = parse_hex_color(accent_color);
+    let initial_icons = render_badge_icons(&base_icons, 0, badge_color);
+
     let tray = SeemuxTray {
         count: 0,
         icon_name: icon_name.to_string(),
         socket_path: socket_path.to_path_buf(),
         quake,
-        badge_color: parse_hex_color(accent_color),
+        badge_color,
         base_icons,
-        cached_badge_icons: vec![],
+        cached_badge_icons: initial_icons,
     };
 
     let service = TrayService::new(tray);
@@ -274,7 +278,14 @@ const DIGIT_GLYPHS: [[u8; 6]; 11] = [
 
 fn render_badge_icons(base_icons: &[(i32, Vec<u8>)], count: u32, color: (u8, u8, u8)) -> Vec<Icon> {
     if count == 0 {
-        return vec![];
+        return base_icons
+            .iter()
+            .map(|(size, argb)| Icon {
+                width: *size,
+                height: *size,
+                data: argb.clone(),
+            })
+            .collect();
     }
 
     base_icons

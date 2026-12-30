@@ -281,6 +281,64 @@ fn sanitize_body(raw: &str) -> String {
     format!("{truncated}\u{2026}")
 }
 
+const NOTIF_ICON_PNG_128: &[u8] = include_bytes!("../../extra/logo/seemux-128x128.png");
+
+struct DecodedRgbaIcon {
+    width: i32,
+    height: i32,
+    rowstride: i32,
+    rgba: Vec<u8>,
+}
+
+fn notification_icon_data() -> Option<&'static DecodedRgbaIcon> {
+    static ICON: std::sync::OnceLock<Option<DecodedRgbaIcon>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| decode_rgba_png(NOTIF_ICON_PNG_128))
+        .as_ref()
+}
+
+fn decode_rgba_png(bytes: &[u8]) -> Option<DecodedRgbaIcon> {
+    let mut decoder = png::Decoder::new(bytes);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    buf.truncate(info.buffer_size());
+
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &[r, g, b] in buf.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+            out
+        }
+        _ => return None,
+    };
+
+    let width = info.width as i32;
+    let height = info.height as i32;
+    Some(DecodedRgbaIcon {
+        width,
+        height,
+        rowstride: width * 4,
+        rgba,
+    })
+}
+
+/// Build the freedesktop `image-data` hint struct `(iiibiiay)` from our embedded RGBA logo.
+fn build_image_data_variant(icon: &DecodedRgbaIcon) -> glib::Variant {
+    glib::Variant::tuple_from_iter([
+        icon.width.to_variant(),
+        icon.height.to_variant(),
+        icon.rowstride.to_variant(),
+        true.to_variant(),
+        8i32.to_variant(),
+        4i32.to_variant(),
+        glib::Variant::array_from_fixed_array(&icon.rgba),
+    ])
+}
+
 /// Build the D-Bus argument tuple `(susssasa{sv}i)` for `org.freedesktop.Notifications.Notify`.
 pub(crate) fn build_notify_params(replaces_id: u32, summary: &str, body: &str) -> glib::Variant {
     let hints = glib::VariantDict::new(None);
@@ -288,6 +346,9 @@ pub(crate) fn build_notify_params(replaces_id: u32, summary: &str, body: &str) -
     hints.insert("resident", false);
     hints.insert("desktop-entry", "seemux");
     hints.insert("urgency", 1u8);
+    if let Some(icon) = notification_icon_data() {
+        hints.insert_value("image-data", &build_image_data_variant(icon));
+    }
 
     let actions: Vec<&str> = vec!["default", "Open"];
 
@@ -323,6 +384,18 @@ mod tests {
             hints.lookup::<String>("desktop-entry").unwrap().as_deref(),
             Some("seemux"),
         );
+
+        let image_data = hints
+            .lookup_value("image-data", None)
+            .expect("embedded notification logo image-data hint present");
+        assert_eq!(image_data.type_().as_str(), "(iiibiiay)");
+        assert_eq!(image_data.child_value(0).get::<i32>(), Some(128));
+        assert_eq!(image_data.child_value(1).get::<i32>(), Some(128));
+        assert_eq!(image_data.child_value(2).get::<i32>(), Some(128 * 4));
+        assert_eq!(image_data.child_value(3).get::<bool>(), Some(true));
+        assert_eq!(image_data.child_value(4).get::<i32>(), Some(8));
+        assert_eq!(image_data.child_value(5).get::<i32>(), Some(4));
+        assert_eq!(image_data.child_value(6).n_children(), 128 * 128 * 4);
 
         let timeout: i32 = params.child_value(7).get().unwrap();
         assert_eq!(timeout, EXPIRE_TIMEOUT_MS);
