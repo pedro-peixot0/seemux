@@ -1,4 +1,4 @@
-//! Floating terminal scrollback search bar (`Ctrl+Shift+F`, Spec 02).
+//! Floating terminal scrollback search bar (`Ctrl+F`, Spec 02).
 //!
 //! Anchored to the top-right corner of the terminal `Overlay` so it works identically
 //! in single-session mode, multi-session split view, and Quake dropdown mode.

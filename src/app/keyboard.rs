@@ -59,7 +59,7 @@ fn accumulate_scroll_zoom(accumulator: &mut f64, dy: f64) -> i32 {
 }
 
 fn is_find_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
-    ctrl && shift && !alt && matches!(key, Key::F | Key::f)
+    ctrl && !shift && !alt && matches!(key, Key::F | Key::f)
 }
 
 fn is_voice_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
@@ -76,6 +76,10 @@ fn is_new_tab_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
 
 fn is_undo_close_tab_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
     ctrl && shift && !alt && matches!(key, Key::T | Key::t)
+}
+
+fn is_close_tab_shortcut(key: Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    ctrl && !shift && !alt && matches!(key, Key::W | Key::w)
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -95,6 +99,9 @@ pub(crate) fn setup_keyboard_shortcuts(
     let key_controller = EventControllerKey::new();
     key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
+    // Guard against OS key-repeat on Ctrl+W closing multiple tabs in one hold.
+    let close_tab_latch = Rc::new(Cell::new(false));
+
     let state_for_keys = state.clone();
     let mgr = manager.clone();
     let notif_for_keys = notification_store.clone();
@@ -102,6 +109,7 @@ pub(crate) fn setup_keyboard_shortcuts(
     let window_for_keys = window.clone();
     let search_bar_for_keys = search_bar.clone();
     let voice_bar_for_keys = voice_bar.clone();
+    let close_latch_press = close_tab_latch.clone();
 
     key_controller.connect_key_pressed(move |_, key, keycode, modifiers| {
         // Wrap the entire handler in catch_unwind to prevent aborting the process
@@ -137,9 +145,10 @@ pub(crate) fn setup_keyboard_shortcuts(
         let is_settings = is_settings_shortcut(key, ctrl, shift, alt);
         let is_new_tab = is_new_tab_shortcut(key, ctrl, shift, alt);
         let is_undo_close_tab = is_undo_close_tab_shortcut(key, ctrl, shift, alt);
+        let is_close_tab = is_close_tab_shortcut(key, ctrl, shift, alt);
 
         #[allow(clippy::nonminimal_bool)]
-        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::W | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
+        let is_our_shortcut = (ctrl && shift && matches!(key, Key::B | Key::C | Key::V | Key::X | Key::N | Key::H | Key::E | Key::G | Key::K | Key::L | Key::O | Key::P | Key::Page_Up | Key::Page_Down))
             || is_period_toggle
             || zoom_action.is_some()
             || is_rename_tab
@@ -148,6 +157,7 @@ pub(crate) fn setup_keyboard_shortcuts(
             || is_settings
             || is_new_tab
             || is_undo_close_tab
+            || is_close_tab
             || (ctrl && !shift && matches!(key, Key::Page_Up | Key::Page_Down))
             || (ctrl && key == Key::Tab)
             || (alt && !ctrl && !shift && matches!(key, Key::h | Key::j | Key::k | Key::l | Key::Page_Up | Key::Page_Down))
@@ -335,7 +345,12 @@ pub(crate) fn setup_keyboard_shortcuts(
             return glib::Propagation::Stop;
         }
 
-        if ctrl && shift && key == Key::W {
+        if is_close_tab {
+            // Prevent OS key-repeat from closing multiple tabs during a single keypress hold.
+            if close_latch_press.replace(true) {
+                return glib::Propagation::Stop;
+            }
+
             let should_destroy = mgr.borrow_mut().close_active_pane();
 
             if should_destroy {
@@ -432,9 +447,20 @@ pub(crate) fn setup_keyboard_shortcuts(
     });
 
     let sidebar_for_release = sidebar.clone();
+    let close_latch_release = close_tab_latch.clone();
     key_controller.connect_key_released(move |_, key, _, _| {
         if matches!(key, Key::Alt_L | Key::Alt_R) {
             sidebar_for_release.hide_tab_indices();
+        }
+        if matches!(key, Key::w | Key::W | Key::Control_L | Key::Control_R) {
+            close_latch_release.set(false);
+        }
+    });
+
+    let close_latch_focus = close_tab_latch;
+    window.connect_notify_local(Some("is-active"), move |win, _| {
+        if !win.is_active() {
+            close_latch_focus.set(false);
         }
     });
 
@@ -532,13 +558,22 @@ mod tests {
     }
 
     #[test]
-    fn find_shortcut_matches_ctrl_shift_f_only() {
-        assert!(is_find_shortcut(Key::F, true, true, false));
-        assert!(is_find_shortcut(Key::f, true, true, false));
-        // Must NOT intercept Ctrl+F (used by shells, vim, tmux, agents)
-        assert!(!is_find_shortcut(Key::f, true, false, false));
-        assert!(!is_find_shortcut(Key::F, true, false, false));
-        assert!(!is_find_shortcut(Key::F, true, true, true));
+    fn find_shortcut_matches_ctrl_f_only() {
+        assert!(is_find_shortcut(Key::f, true, false, false));
+        assert!(is_find_shortcut(Key::F, true, false, false));
+        assert!(!is_find_shortcut(Key::F, true, true, false));
+        assert!(!is_find_shortcut(Key::f, true, false, true));
+        assert!(!is_find_shortcut(Key::f, false, false, false));
+    }
+
+    #[test]
+    fn close_tab_shortcut_matches_ctrl_w_only() {
+        assert!(is_close_tab_shortcut(Key::w, true, false, false));
+        assert!(is_close_tab_shortcut(Key::W, true, false, false));
+        // Ctrl+Shift+W must NOT trigger close tab
+        assert!(!is_close_tab_shortcut(Key::W, true, true, false));
+        assert!(!is_close_tab_shortcut(Key::w, true, false, true));
+        assert!(!is_close_tab_shortcut(Key::w, false, false, false));
     }
 
     #[test]
