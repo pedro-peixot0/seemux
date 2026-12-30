@@ -2,6 +2,16 @@
 
 <!-- version list -->
 
+## v2.14.0 (2026-12-30)
+
+### Features
+
+- **orchestrator**: Add an interactive **Session Orchestrator** mascot button (`seemux-orchestrator-symbolic.svg`, `Ctrl+Shift+A`) in the sidebar footer above **Voice** and **Settings** (left-click starts streaming Voice-to-Text when configured with a one-click **Type** toggle, or opens text input directly; right-click opens **Settings → Orchestrator**). Routes spoken or typed instructions across open tabs using a context-bounded, stateless 2-stage pipeline (compact metadata + screen tail index, with automatic local Rust scrollback search on demand and a tiny 5-entry episodic ring buffer for follow-ups), delegating reasoning to the user's configured AI CLI (`claude`, `gemini`, `codex`, `opencode`, `pi`, or `custom`) inheriting `[agent_commands]` wrappers and supporting optional `--model`, `extra_args`, configurable pre-send confirmation (`confirm_before_send`), editable dispatch preview, `Tab` target cycling, `1–5` disambiguation, tab focusing, and status Q&A
+  ([`7ca7f88`](https://github.com/pedro-peixot0/seemux/commit/7ca7f88))
+- **git**: Extend branch PR detection in `detect_pr_async` to fall back to GitLab Merge Requests via `glab mr list` when no GitHub PR is found, displaying GitLab MRs (`MR !N`) in the sidebar and Stage-1 orchestrator index
+  ([`7ca7f88`](https://github.com/pedro-peixot0/seemux/commit/7ca7f88))
+
+
 ## v2.13.1 (2026-12-30)
 
 ### Features
