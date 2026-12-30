@@ -2,6 +2,16 @@
 
 <!-- version list -->
 
+## v2.13.1 (2026-12-30)
+
+### Features
+
+- **branding**: Replace the application logo with the new Catppuccin Mocha split-pane + AI spark icon across all sizes (`extra/logo/seemux*.png`), embed the 128×128 RGBA logo directly into Linux desktop notifications via the freedesktop `image-data` `(iiibiiay)` hint (so the logo renders cleanly even in portable AppImage builds), bundle the app icon inside `seemux.gresource` with `Window::set_default_icon_name("seemux")`, and render the embedded tray pixmap by default even at zero unread notifications
+  ([`82fa23e`](https://github.com/pedro-peixot0/seemux/commit/82fa23e))
+- **voice**: Relocate the Voice Dictation button from the bottom-right corner of individual terminal panes into a fixed, predictable position in the sidebar footer directly above **Settings** (left-click toggles dictation for the focused pane, right-click opens **Settings → Voice**, highlights red while recording via `.sidebar-footer-btn--recording`)
+  ([`94defdc`](https://github.com/pedro-peixot0/seemux/commit/94defdc))
+
+
 ## v2.13.0 (2026-12-29)
 
 ### Features
