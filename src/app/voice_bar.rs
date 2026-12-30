@@ -330,16 +330,6 @@ impl VoiceOverlayBar {
         }
     }
 
-    /// Toggle voice dictation explicitly targeting a specific terminal pane
-    /// (invoked by clicking that pane's floating mic button).
-    pub(crate) fn toggle_for_terminal(self: &Rc<Self>, target: Rc<VteTerminal>) {
-        match self.state.get() {
-            VoiceUiState::Idle | VoiceUiState::Error => self.start_recording_for(Some(target)),
-            VoiceUiState::Connecting | VoiceUiState::Listening => self.stop_and_paste(),
-            VoiceUiState::Finalizing | VoiceUiState::PostProcessing => {}
-        }
-    }
-
     /// Open the unified Settings overlay directly to the Voice tab.
     pub(crate) fn open_settings(self: &Rc<Self>, start_after_save: bool) {
         let on_saved: Option<Box<dyn Fn()>> = if start_after_save {
@@ -364,6 +354,7 @@ impl VoiceOverlayBar {
     }
 
     fn clear_target_recording_indicator(&self) {
+        self.sidebar.set_voice_recording(false);
         if let Some(ref vt) = *self.target_terminal.borrow() {
             vt.set_voice_recording(false);
         }
@@ -431,6 +422,7 @@ impl VoiceOverlayBar {
             .and_then(|vt| vt.current_directory_uri())
             .and_then(|uri| manager::path_from_file_uri(&uri))
             .map(PathBuf::from);
+        self.sidebar.set_voice_recording(true);
         if let Some(ref vt) = target {
             vt.set_voice_recording(true);
         }

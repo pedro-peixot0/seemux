@@ -690,7 +690,7 @@ pub(crate) fn show_settings_overlay(
     post_process_check.set_active(cfg_snapshot.voice.post_process);
 
     let floating_btn_check = CheckButton::with_label(
-        "Show floating mic button inside terminal panes (bottom-right)",
+        "Show Voice Dictation button in the sidebar (above Settings)",
     );
     floating_btn_check.set_active(cfg_snapshot.voice.show_floating_button);
 

@@ -68,6 +68,7 @@ impl DropdownWindow {
         let sidebar = Rc::new(Sidebar::new(scheme));
         sidebar.set_configured_editor(cfg.editor.clone());
         sidebar.set_default_startup_command(cfg.default_startup_command.as_deref());
+        sidebar.set_voice_button_visible(cfg.voice.enabled && cfg.voice.show_floating_button);
 
         let stack = Stack::new();
         stack.set_hexpand(true);

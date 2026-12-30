@@ -287,11 +287,6 @@ pub struct SessionManager {
     drop_overlay: Rc<DropOverlay>,
     /// Shared context menu popover parented to `stack` for `.session-slot-header` right-clicks
     slot_header_popover: PopoverMenu,
-    /// Callback fired when a pane's floating voice button is clicked (receives target terminal)
-    #[allow(clippy::type_complexity)]
-    on_pane_voice_trigger: Option<Rc<dyn Fn(Rc<VteTerminal>)>>,
-    /// Callback fired when a pane's floating voice button is right-clicked (opens Voice Settings)
-    on_pane_voice_settings: Option<Rc<dyn Fn()>>,
     /// Recently closed sessions stack for Undo Close Tab (`Ctrl+Shift+T`)
     closed_sessions: ClosedSessionStack,
 }
@@ -337,8 +332,6 @@ impl SessionManager {
             dragging_panel_session_id: Rc::new(RefCell::new(String::new())),
             drop_overlay,
             slot_header_popover,
-            on_pane_voice_trigger: None,
-            on_pane_voice_settings: None,
             closed_sessions: ClosedSessionStack::new(MAX_CLOSED_SESSIONS),
         }));
 
@@ -582,14 +575,6 @@ impl SessionManager {
 
     pub fn set_on_browser_error<F: Fn(String) + 'static>(&mut self, f: F) {
         self.on_browser_error = Some(Rc::new(f));
-    }
-
-    pub fn set_on_pane_voice_trigger<F: Fn(Rc<VteTerminal>) + 'static>(&mut self, f: F) {
-        self.on_pane_voice_trigger = Some(Rc::new(f));
-    }
-
-    pub fn set_on_pane_voice_settings<F: Fn() + 'static>(&mut self, f: F) {
-        self.on_pane_voice_settings = Some(Rc::new(f));
     }
 
     pub(crate) fn notify_state_changed(&self) {
@@ -2142,7 +2127,6 @@ impl SessionManager {
         Self::wire_pane_focus(self_ref, session_id, &new_pane_id, &new_vt);
         Self::wire_pane_bell(self_ref, session_id, &new_vt);
         Self::wire_pane_status(self_ref, session_id, &new_vt);
-        Self::wire_pane_voice(self_ref, session_id, &new_pane_id, &new_vt);
 
         self_ref.borrow().notify_state_changed();
         Ok(new_pane_id)
@@ -2291,12 +2275,11 @@ impl SessionManager {
         // Rebuild widget tree (either inside multi-session split or in stack)
         self_ref.borrow_mut().rebuild_session_view(&active_id);
 
-        // Wire child-exited, focus tracking, bell, status, and floating voice button
+        // Wire child-exited, focus tracking, bell, and status
         Self::wire_pane_child_exited(self_ref, &active_id, &new_pane_id, &new_vt);
         Self::wire_pane_focus(self_ref, &active_id, &new_pane_id, &new_vt);
         Self::wire_pane_bell(self_ref, &active_id, &new_vt);
         Self::wire_pane_status(self_ref, &active_id, &new_vt);
-        Self::wire_pane_voice(self_ref, &active_id, &new_pane_id, &new_vt);
 
         self_ref.borrow().notify_state_changed();
 
@@ -2334,12 +2317,11 @@ impl SessionManager {
         let vt = new_vt.clone();
         glib::idle_add_local_once(move || { vt.grab_focus(); });
 
-        // Wire child-exited, focus tracking, bell, status, and floating voice button
+        // Wire child-exited, focus tracking, bell, and status
         Self::wire_pane_child_exited(self_ref, &active_id, &new_pane_id, &new_vt);
         Self::wire_pane_focus(self_ref, &active_id, &new_pane_id, &new_vt);
         Self::wire_pane_bell(self_ref, &active_id, &new_vt);
         Self::wire_pane_status(self_ref, &active_id, &new_vt);
-        Self::wire_pane_voice(self_ref, &active_id, &new_pane_id, &new_vt);
 
         // Register browser pane state and start URL polling
         {
@@ -2592,59 +2574,7 @@ impl SessionManager {
             Self::wire_pane_focus(self_ref, session_id, pane_id, terminal);
             Self::wire_pane_bell(self_ref, session_id, terminal);
             Self::wire_pane_status(self_ref, session_id, terminal);
-            Self::wire_pane_voice(self_ref, session_id, pane_id, terminal);
         }
-    }
-
-    /// Wire the floating per-pane microphone button:
-    /// - Left-click focuses that exact pane/session and starts (or stops) voice dictation targeting it.
-    /// - Right-click opens Settings directly on the Voice tab.
-    fn wire_pane_voice(
-        self_ref: &Rc<RefCell<Self>>,
-        session_id: &str,
-        pane_id: &str,
-        terminal: &Rc<VteTerminal>,
-    ) {
-        let mgr_click = Rc::downgrade(self_ref);
-        let term_weak = Rc::downgrade(terminal);
-        let sid = session_id.to_string();
-        let pid = pane_id.to_string();
-
-        terminal.connect_voice_clicked(move || {
-            let (Some(mgr), Some(vt)) = (mgr_click.upgrade(), term_weak.upgrade()) else {
-                return;
-            };
-
-            let (needs_session_focus, trigger_cb) = {
-                let Ok(m) = mgr.try_borrow() else { return };
-                m.update_focused_pane(&sid, &pid);
-                let needs_focus =
-                    m.split_layout.is_split() && m.active_id.as_deref() != Some(sid.as_str());
-                (needs_focus, m.on_pane_voice_trigger.clone())
-            };
-
-            if needs_session_focus && let Ok(mut m) = mgr.try_borrow_mut() {
-                m.focus_visible_session(&sid, false);
-            }
-
-            vt.grab_focus();
-
-            if let Some(cb) = trigger_cb {
-                cb(vt);
-            }
-        });
-
-        let mgr_settings = Rc::downgrade(self_ref);
-        terminal.connect_voice_settings(move || {
-            let Some(mgr) = mgr_settings.upgrade() else { return };
-            let settings_cb = {
-                let Ok(m) = mgr.try_borrow() else { return };
-                m.on_pane_voice_settings.clone()
-            };
-            if let Some(cb) = settings_cb {
-                cb();
-            }
-        });
     }
 
     /// Wire focus tracking on a single terminal pane.
