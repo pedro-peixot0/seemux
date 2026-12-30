@@ -2,6 +2,18 @@
 
 <!-- version list -->
 
+## v2.13.0 (2026-12-29)
+
+### Features
+
+- **keyboard**: Remap Close Tab / Active Pane from `Ctrl+Shift+W` to browser-style `Ctrl+W` (removing `Ctrl+Shift+W`) with a key-repeat latch so holding `Ctrl+W` closes only the selected tab/pane instead of cascading through open tabs, and remap Terminal Search from `Ctrl+Shift+F` to `Ctrl+F`
+  ([`282c0f7`](https://github.com/pedro-peixot0/seemux/commit/282c0f7))
+- **notifications**: Add transient auto-dismissing Linux desktop notifications over `org.freedesktop.Notifications` D-Bus (`transient = true`, `resident = false`, per-session `replaces_id`, ~5s `CloseNotification` auto-withdrawal, automatic dismissal on tab focus/read, click-to-focus exact tab via `ActionInvoked`, and a `desktop_notifications_enabled` toggle in **Settings → General**) so banners never pile up in the Ubuntu/GNOME tray
+  ([`36722d7`](https://github.com/pedro-peixot0/seemux/commit/36722d7))
+- **viewer**: Add an integrated side-by-side Markdown & Code Reader (`pulldown-cmark` GFM rendering with headings, formatted paragraphs, clickable relative links with Back history, fenced code blocks with Copy button, tables, blockquotes, task lists, theme-aware syntax highlighting with line numbers and `:line` jump/highlight, Expand/Side-by-side toggle, `Esc` to close, Open in Editor, Copy Path, and automatic live-reload as AI agents edit files), triggered by `Ctrl+Click` on local file links in terminals (including smart resolution of repo-relative `path/to/file.rs:42` and `/abs/path` via live PTY CWD), right-click **Preview in Seemux**, and the new `seemux open <path[:line]>` CLI / `open-file` Socket RPC (documented in bundled `SKILL.md` v1.1.0)
+  ([`36722d7`](https://github.com/pedro-peixot0/seemux/commit/36722d7))
+
+
 ## v2.12.0 (2026-12-29)
 
 ### Features
